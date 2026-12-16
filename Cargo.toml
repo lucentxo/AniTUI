@@ -1,0 +1,24 @@
+[package]
+name = "anitui"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "A quiet, animated anime terminal companion for IINA"
+repository = "https://github.com/lucentxo/AniTUI"
+
+[dependencies]
+anyhow = "1"
+crossterm = "0.29"
+html-escape = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+ratatui = "0.30.2"
+ratatui-image = { version = "11.1", default-features = false, features = ["crossterm"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tachyonfx = { version = "0.25.2", default-features = false, features = ["std", "std-duration"] }
+tempfile = "3"
+unicode-width = "0.2"
+
+[profile.dev.package."*"]
+opt-level = 2

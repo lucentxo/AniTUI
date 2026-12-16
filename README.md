@@ -117,12 +117,6 @@ because it would overwrite fork changes with upstream code. The upstream
 A cli to browse and watch anime (alone AND with friends). This tool scrapes <a href="https://miruro.cx/">Miruro</a> for anime and streaming links.
 </h3>
 
-<h1 align="center">
-	Showcase
-</h1>
-
-[ani-cli-demo.webm](https://user-images.githubusercontent.com/44473782/224679247-0856e652-f187-4865-bbcf-5a8e5cf830da.webm)
-
 ## Table of Contents
 
 - [Fixing errors](#fixing-errors)

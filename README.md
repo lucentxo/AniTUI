@@ -1,3 +1,90 @@
+# AniTUI
+
+A quiet, animated Rust terminal interface for the `ani-cli` resolver, with an
+ASCII gradient home page, drifting background particles, anime search, show and
+episode previews with cover artwork and episode thumbnails, and a live IINA
+Now Playing companion screen. This fork retains `ani-cli`'s GPL-3.0 license and
+upstream attribution.
+
+## Showcase
+
+| Home | Search Results |
+| :---: | :---: |
+| ![AniTUI Home](.assets/preview-home.png) | ![AniTUI Search Results](.assets/preview-results.png) |
+
+| Episodes & Preview | Now Playing (IINA) |
+| :---: | :---: |
+| ![AniTUI Episodes and Preview](.assets/preview-episodes.png) | ![AniTUI Now Playing](.assets/preview-playing.png) |
+
+## Run AniTUI on macOS
+
+Requires Rust/Cargo, `sh`, `curl`, and [IINA](https://iina.io/) installed in
+`/Applications` or `~/Applications`.
+
+```sh
+cargo run --release
+```
+
+To install the executable:
+
+```sh
+cargo install --path .
+anitui
+```
+
+The provider script is embedded in the executable; it does not require a separate
+`ani-cli` installation or `fzf`. Provider changes or Cloudflare blocking may require
+an upstream resolver update or `curl-impersonate`.
+
+### Controls
+
+| Screen | Keys |
+| --- | --- |
+| Search | Type a title, `Enter` to search, `Ctrl-U` to clear |
+| Results / Episodes | Arrows or `j`/`k` to select, `Enter` to open |
+| Episodes | `d` switches `SUB`/`DUB` |
+| Now Playing | `Space` pauses, `Left`/`Right` seeks 10 seconds, `n`/`p` changes episode |
+| Details | `s` reveals/hides synopses, `r` retries failed requests |
+| Navigation | `Esc` goes back, `/` returns to search, `q` quits outside search |
+| Anywhere | `Ctrl-C` quits, `F2` toggles background motion & transitions |
+
+Use `anitui --no-motion` or set `REDUCE_MOTION=1` to disable animation.
+Ghostty, Kitty, and iTerm2 support real artwork through terminal graphics.
+Other terminals fall back to colored Unicode half-blocks; force that mode with
+`ANITUI_HALFBLOCKS=1`.
+
+### Metadata and playback
+
+Public [AniList](https://anilist.co/) metadata, cover artwork, and episode
+titles/thumbnails require no API key, with optional [Jikan](https://jikan.moe/)
+enrichment for air dates, episode scores, and synopses. Metadata failures never
+prevent stream playback. Synopses are hidden initially to avoid spoilers (`s`
+toggles them).
+
+AniTUI launches its own IINA process with a private local mpv IPC socket.
+Progress, duration, and pause state come from IINA, not elapsed-time estimates.
+Leaving playback or quitting AniTUI stops only the IINA process it launched;
+unrelated IINA windows are not controlled.
+
+### Checks
+
+```sh
+cargo test
+anitui --smoke frieren
+anitui --resolve SHOW_ID EPISODE
+anitui --smoke-player /absolute/path/to/local-media.mp4
+```
+
+### Updating this fork
+
+Use git to update AniTUI. The inherited `ani-cli -U` self-updater is disabled
+because it would overwrite fork changes with upstream code. The upstream
+`ani-cli` documentation is retained below.
+
+---
+
+## Upstream ani-cli documentation
+
 <p align=center>
 <br>
 <a href="http://makeapullrequest.com"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg"></a>

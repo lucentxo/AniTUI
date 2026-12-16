@@ -1,0 +1,1105 @@
+mod backend;
+mod media;
+mod player;
+mod ui;
+
+use anyhow::{bail, Context, Result};
+use crossterm::{
+    cursor::Show,
+    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+    execute,
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use ratatui::{backend::CrosstermBackend, widgets::ListState, Terminal};
+use ratatui_image::{picker::Picker, protocol::StatefulProtocol};
+use std::{
+    collections::{HashMap, HashSet},
+    io::{self, IsTerminal},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender},
+        Arc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use tachyonfx::{fx, Effect, Interpolation};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Screen {
+    Home,
+    Results,
+    Episodes,
+    Playing,
+}
+
+#[derive(Clone, Copy)]
+pub enum Retry {
+    Search,
+    Episodes,
+    Metadata,
+    EpisodeMetadata,
+    Playback,
+}
+
+enum Message {
+    Search(u64, Result<Vec<backend::Show>>),
+    Episodes(u64, Result<Vec<backend::Episode>>),
+    EpisodeSummaries(u64, Result<Vec<media::EpisodeSummary>>),
+    EpisodeThumbnails(u64, Result<HashMap<u32, String>>),
+    EpisodeThumbnailImage(u64, u32, Result<StatefulProtocol>),
+    Metadata(u64, Result<media::Metadata>),
+    Cover(u64, Result<StatefulProtocol>),
+    EpisodeMetadata(u64, u32, Result<media::EpisodeMetadata>),
+    Launched(u64, Option<u64>),
+    Playback(u64, Result<player::Playback>),
+    LaunchError(u64, anyhow::Error),
+}
+
+enum Control {
+    Pause,
+    Seek(f64),
+    Stop,
+}
+
+pub struct App {
+    pub screen: Screen,
+    pub query: String,
+    pub shows: Vec<backend::Show>,
+    pub show_list: ListState,
+    pub selected_show: Option<backend::Show>,
+    pub episodes: Vec<backend::Episode>,
+    pub episode_list: ListState,
+    pub episode_summaries: HashMap<u32, media::EpisodeSummary>,
+    pub episode_thumb_urls: HashMap<u32, String>,
+    pub episode_thumbs: HashMap<u32, StatefulProtocol>,
+    thumb_inflight: HashSet<u32>,
+    ep_meta_cache: HashMap<u32, media::EpisodeMetadata>,
+    ep_meta_inflight: HashSet<u32>,
+    pub playing_episode: Option<usize>,
+    pub metadata: Option<media::Metadata>,
+    pub episode_metadata: Option<media::EpisodeMetadata>,
+    pub episode_metadata_status: String,
+    pub poster: Option<StatefulProtocol>,
+    pub artwork_status: String,
+    pub metadata_status: String,
+    pub playback: Option<player::Playback>,
+    controls: Option<Sender<Control>>,
+    tx: Sender<Message>,
+    rx: Receiver<Message>,
+    pub search_id: u64,
+    pub show_id: u64,
+    pub metadata_id: u64,
+    pub anilist_id: Option<u64>,
+    pub mal_id: Option<u64>,
+    pub playback_id: Arc<AtomicU64>,
+    pub searching: bool,
+    pub loading_episodes: bool,
+    pub launching: bool,
+    pub dub: bool,
+    pub synopsis: bool,
+    pub motion: bool,
+    pub started: Instant,
+    pub effect: Effect,
+    pub error: Option<String>,
+    pub retry: Option<Retry>,
+    picker: Picker,
+}
+
+impl App {
+    pub fn new(motion: bool, picker: Picker) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            screen: Screen::Home,
+            query: String::new(),
+            shows: vec![],
+            show_list: ListState::default(),
+            selected_show: None,
+            episodes: vec![],
+            episode_list: ListState::default(),
+            episode_summaries: HashMap::new(),
+            episode_thumb_urls: HashMap::new(),
+            episode_thumbs: HashMap::new(),
+            thumb_inflight: HashSet::new(),
+            ep_meta_cache: HashMap::new(),
+            ep_meta_inflight: HashSet::new(),
+            playing_episode: None,
+            metadata: None,
+            poster: None,
+            artwork_status: String::new(),
+            metadata_status: String::new(),
+            episode_metadata: None,
+            episode_metadata_status: String::new(),
+            playback: None,
+            controls: None,
+            tx,
+            rx,
+            search_id: 0,
+            show_id: 0,
+            metadata_id: 0,
+            anilist_id: None,
+            mal_id: None,
+            playback_id: Arc::new(AtomicU64::new(0)),
+            searching: false,
+            loading_episodes: false,
+            launching: false,
+            dub: false,
+            synopsis: false,
+            motion,
+            started: Instant::now(),
+            effect: Self::entrance(Screen::Home),
+            error: None,
+            retry: None,
+            picker,
+        }
+    }
+
+    fn entrance(screen: Screen) -> Effect {
+        match screen {
+            Screen::Home => fx::coalesce((550, Interpolation::CubicOut)),
+            Screen::Results => fx::slide_in(tachyonfx::Motion::LeftToRight, 12, 0, ui::BG, (350, Interpolation::QuadOut)),
+            Screen::Episodes => fx::fade_from_fg(ui::MUTED, (400, Interpolation::QuadOut)),
+            Screen::Playing => fx::coalesce((450, Interpolation::QuadOut)),
+        }
+    }
+
+    fn transition(&mut self, screen: Screen) {
+        self.screen = screen;
+        self.effect = Self::entrance(screen);
+        self.error = None;
+        self.retry = None;
+    }
+
+    fn fail(&mut self, error: anyhow::Error, retry: Retry) {
+        self.error = Some(format!("{error:#}"));
+        self.retry = Some(retry);
+    }
+
+    fn invalidate_show(&mut self) {
+        self.show_id += 1;
+        self.metadata_id += 1;
+        self.loading_episodes = false;
+        self.anilist_id = None;
+        self.mal_id = None;
+        self.episode_summaries.clear();
+        self.episode_thumb_urls.clear();
+        self.episode_thumbs.clear();
+        self.thumb_inflight.clear();
+        self.ep_meta_cache.clear();
+        self.ep_meta_inflight.clear();
+    }
+
+    fn search(&mut self) {
+        let query = self.query.trim().to_owned();
+        if query.is_empty() || self.searching {
+            return;
+        }
+        self.stop_player();
+        self.search_id += 1;
+        self.invalidate_show();
+        self.transition(Screen::Results);
+        self.searching = true;
+        self.shows.clear();
+        self.show_list.select(None);
+        let id = self.search_id;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Message::Search(id, backend::search(&query)));
+        });
+    }
+
+    fn open_show(&mut self) {
+        let Some(show) = self.show_list.selected().and_then(|i| self.shows.get(i)).cloned() else {
+            return;
+        };
+        self.stop_player();
+        self.invalidate_show();
+        self.anilist_id = show.anilist_id;
+        self.mal_id = show.mal_id;
+        self.selected_show = Some(show);
+        self.synopsis = false;
+        self.episodes.clear();
+        self.episode_list.select(None);
+        self.transition(Screen::Episodes);
+        self.load_episodes();
+        self.load_metadata();
+        self.load_episode_extras();
+    }
+
+    fn load_episodes(&mut self) {
+        let Some(show) = self.selected_show.clone() else {
+            return;
+        };
+        if self.loading_episodes {
+            return;
+        }
+        self.loading_episodes = true;
+        self.error = None;
+        let id = self.show_id;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Message::Episodes(id, backend::episodes(&show.id)));
+        });
+    }
+
+    fn load_metadata(&mut self) {
+        let Some(show) = self.selected_show.clone() else {
+            return;
+        };
+        self.metadata_id += 1;
+        self.metadata = None;
+        self.poster = None;
+        self.metadata_status = "Looking up AniList…".into();
+        self.artwork_status = "Loading artwork…".into();
+        let id = self.metadata_id;
+        let anilist_id = self.anilist_id;
+        let mal_id = self.mal_id;
+        let tx = self.tx.clone();
+        let picker = self.picker.clone();
+        thread::spawn(move || {
+            match media::lookup(anilist_id, mal_id, &show.title) {
+                Ok(metadata) => {
+                    let url = metadata.cover_url.clone();
+                    if tx.send(Message::Metadata(id, Ok(metadata))).is_err() {
+                        return;
+                    }
+                    if let Some(url) = url {
+                        let poster = media::cover(&url).map(|image| picker.new_resize_protocol(image));
+                        let _ = tx.send(Message::Cover(id, poster));
+                    }
+                }
+                Err(error) => {
+                    let _ = tx.send(Message::Metadata(id, Err(error)));
+                }
+            }
+        });
+    }
+
+    fn load_episode_extras(&mut self) {
+        let Some(mal_id) = self.mal_id else {
+            return;
+        };
+        let show_id = self.show_id;
+        let tx1 = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx1.send(Message::EpisodeSummaries(show_id, media::episodes_batch(mal_id)));
+        });
+        let tx2 = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx2.send(Message::EpisodeThumbnails(show_id, media::episode_thumbnails(mal_id)));
+        });
+    }
+
+    fn ensure_selected_episode_preview(&mut self) {
+        if self.screen != Screen::Episodes {
+            return;
+        }
+        let Some(ep_num) = self
+            .episode_list
+            .selected()
+            .and_then(|i| self.episodes.get(i))
+            .and_then(|ep| ep.number.parse::<u32>().ok())
+        else {
+            return;
+        };
+
+        if let Some(url) = self.episode_thumb_urls.get(&ep_num).cloned() {
+            if !self.episode_thumbs.contains_key(&ep_num) && !self.thumb_inflight.contains(&ep_num) {
+                self.thumb_inflight.insert(ep_num);
+                let show_id = self.show_id;
+                let tx = self.tx.clone();
+                let picker = self.picker.clone();
+                thread::spawn(move || {
+                    let proto = media::cover(&url).map(|image| picker.new_resize_protocol(image));
+                    let _ = tx.send(Message::EpisodeThumbnailImage(show_id, ep_num, proto));
+                });
+            }
+        }
+
+        if self.synopsis {
+            if let Some(mal_id) = self.mal_id {
+                if !self.ep_meta_cache.contains_key(&ep_num) && !self.ep_meta_inflight.contains(&ep_num) {
+                    self.ep_meta_inflight.insert(ep_num);
+                    let show_id = self.show_id;
+                    let tx = self.tx.clone();
+                    let num_str = ep_num.to_string();
+                    thread::spawn(move || {
+                        let _ = tx.send(Message::EpisodeMetadata(show_id, ep_num, media::episode(mal_id, &num_str)));
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn cached_episode_metadata(&self, ep_num: u32) -> Option<&media::EpisodeMetadata> {
+        self.ep_meta_cache.get(&ep_num)
+    }
+
+    fn load_episode_metadata(&mut self) {
+        let Some(mal_id) = self.mal_id else {
+            self.episode_metadata_status = "Episode details unavailable: no MyAnimeList match".into();
+            return;
+        };
+        let Some(episode) = self.playing_episode.and_then(|index| self.episodes.get(index)) else {
+            return;
+        };
+        if let Ok(ep_num) = episode.number.parse::<u32>() {
+            if let Some(cached) = self.ep_meta_cache.get(&ep_num).cloned() {
+                self.episode_metadata = Some(cached);
+                self.episode_metadata_status.clear();
+                return;
+            }
+        }
+        let number = episode.number.clone();
+        let ep_num = number.parse::<u32>().unwrap_or(0);
+        let id = self.playback_id.load(Ordering::SeqCst);
+        self.episode_metadata_status = "Loading episode details…".into();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Message::EpisodeMetadata(id, ep_num, media::episode(mal_id, &number)));
+        });
+    }
+
+    fn stop_player(&mut self) {
+        self.playback_id.fetch_add(1, Ordering::SeqCst);
+        if let Some(controls) = self.controls.take() {
+            let _ = controls.send(Control::Stop);
+        }
+        self.playback = None;
+        self.launching = false;
+        self.episode_metadata = None;
+        self.episode_metadata_status.clear();
+    }
+
+    fn launch(&mut self, index: usize) {
+        let Some(show) = self.selected_show.clone() else {
+            return;
+        };
+        let Some(episode) = self.episodes.get(index).cloned() else {
+            return;
+        };
+        if self.launching {
+            return;
+        }
+        self.stop_player();
+        self.transition(Screen::Playing);
+        self.playing_episode = Some(index);
+        self.episode_list.select(Some(index));
+        self.launching = true;
+        self.synopsis = false;
+        self.episode_metadata_status = "Waiting for episode details…".into();
+        let id = self.playback_id.load(Ordering::SeqCst);
+        let generation = self.playback_id.clone();
+        let dub = self.dub;
+        let tx = self.tx.clone();
+        let (controls, commands) = mpsc::channel();
+        self.controls = Some(controls);
+        thread::spawn(move || {
+            let result = (|| -> Result<()> {
+                let stream = backend::resolve(&show.id, &episode.number, dub)?;
+                if generation.load(Ordering::SeqCst) != id {
+                    return Ok(());
+                }
+                let title = format!("{} — Episode {}", show.title, episode.number);
+                let mut player = player::launch(&stream, &title)?;
+                if generation.load(Ordering::SeqCst) != id {
+                    return Ok(());
+                }
+                if tx.send(Message::Launched(id, stream.mal_id)).is_err() {
+                    return Ok(());
+                }
+                loop {
+                    if generation.load(Ordering::SeqCst) != id {
+                        return Ok(());
+                    }
+                    match commands.recv_timeout(Duration::from_millis(120)) {
+                        Ok(Control::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                        Ok(Control::Pause) => {
+                            if let Err(error) = player.toggle_pause() {
+                                let _ = tx.send(Message::Playback(id, Err(error)));
+                            }
+                        }
+                        Ok(Control::Seek(seconds)) => {
+                            if let Err(error) = player.seek(seconds) {
+                                let _ = tx.send(Message::Playback(id, Err(error)));
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                    let snapshot = player.snapshot();
+                    if tx.send(Message::Playback(id, snapshot)).is_err() {
+                        return Ok(());
+                    }
+                }
+            })();
+            if let Err(error) = result {
+                let _ = tx.send(Message::LaunchError(id, error));
+            }
+        });
+    }
+
+    pub fn messages(&mut self) {
+        while let Ok(message) = self.rx.try_recv() {
+            match message {
+                Message::Search(id, result) if id == self.search_id => {
+                    self.searching = false;
+                    match result {
+                        Ok(shows) => {
+                            self.shows = shows;
+                            self.show_list.select((!self.shows.is_empty()).then_some(0));
+                        }
+                        Err(error) => self.fail(error, Retry::Search),
+                    }
+                }
+                Message::Episodes(id, result) if id == self.show_id => {
+                    self.loading_episodes = false;
+                    match result {
+                        Ok(episodes) => {
+                            self.episodes = episodes;
+                            self.episode_list.select((!self.episodes.is_empty()).then_some(0));
+                            self.ensure_selected_episode_preview();
+                        }
+                        Err(error) => self.fail(error, Retry::Episodes),
+                    }
+                }
+                Message::EpisodeSummaries(id, Ok(summaries)) if id == self.show_id => {
+                    for s in summaries {
+                        self.episode_summaries.insert(s.number, s);
+                    }
+                }
+                Message::EpisodeThumbnails(id, Ok(urls)) if id == self.show_id => {
+                    self.episode_thumb_urls = urls;
+                    self.ensure_selected_episode_preview();
+                }
+                Message::EpisodeThumbnailImage(id, ep_num, result) if id == self.show_id => {
+                    self.thumb_inflight.remove(&ep_num);
+                    if let Ok(proto) = result {
+                        self.episode_thumbs.insert(ep_num, proto);
+                    }
+                }
+                Message::Metadata(id, result) if id == self.metadata_id => match result {
+                    Ok(metadata) => {
+                        self.metadata_status.clear();
+                        if metadata.cover_url.is_none() {
+                            self.artwork_status = "No artwork available".into();
+                        }
+                        for ep in &metadata.streaming_episodes {
+                            self.episode_summaries.entry(ep.number).or_insert_with(|| media::EpisodeSummary {
+                                number: ep.number,
+                                title: ep.title.clone(),
+                                aired: None,
+                                score: None,
+                                filler: false,
+                                recap: false,
+                            });
+                            if let Some(url) = &ep.thumbnail {
+                                self.episode_thumb_urls.entry(ep.number).or_insert_with(|| url.clone());
+                            }
+                        }
+                        self.metadata = Some(metadata);
+                        self.ensure_selected_episode_preview();
+                    }
+                    Err(error) => {
+                        self.metadata_status = format!("AniList unavailable: {error:#}");
+                        self.artwork_status = "Artwork unavailable".into();
+                        if self.error.is_none() {
+                            self.retry = Some(Retry::Metadata);
+                        }
+                    }
+                },
+                Message::Cover(id, result) if id == self.metadata_id => match result {
+                    Ok(poster) => {
+                        self.poster = Some(poster);
+                        self.artwork_status.clear();
+                    }
+                    Err(error) => {
+                        self.artwork_status = format!("Artwork unavailable: {error:#}");
+                        if self.error.is_none() {
+                            self.retry = Some(Retry::Metadata);
+                        }
+                    }
+                },
+                Message::EpisodeMetadata(id, ep_num, result) => {
+                    if self.screen == Screen::Episodes && id == self.show_id {
+                        self.ep_meta_inflight.remove(&ep_num);
+                        if let Ok(meta) = result {
+                            self.ep_meta_cache.insert(ep_num, meta);
+                        }
+                    } else if id == self.playback_id.load(Ordering::SeqCst) {
+                        match result {
+                            Ok(metadata) => {
+                                if ep_num > 0 {
+                                    self.ep_meta_cache.insert(ep_num, metadata.clone());
+                                }
+                                self.episode_metadata = Some(metadata);
+                                self.episode_metadata_status.clear();
+                            }
+                            Err(error) => {
+                                self.episode_metadata_status = format!("Episode details unavailable: {error:#}");
+                                if self.error.is_none() {
+                                    self.retry = Some(Retry::EpisodeMetadata);
+                                }
+                            }
+                        }
+                    }
+                }
+                Message::Launched(id, mal_id) if id == self.playback_id.load(Ordering::SeqCst) => {
+                    self.launching = false;
+                    if let Some(mal_id) = mal_id {
+                        if self.mal_id != Some(mal_id) {
+                            self.mal_id = Some(mal_id);
+                            if self.metadata.is_none() {
+                                self.load_metadata();
+                            }
+                        }
+                    }
+                    self.load_episode_metadata();
+                }
+                Message::Playback(id, result) if id == self.playback_id.load(Ordering::SeqCst) => match result {
+                    Ok(playback) => {
+                        self.playback = Some(playback);
+                    }
+                    Err(error) => {
+                        self.playback = None;
+                        self.fail(error, Retry::Playback);
+                    }
+                },
+                Message::LaunchError(id, error) if id == self.playback_id.load(Ordering::SeqCst) => {
+                    self.launching = false;
+                    self.episode_metadata_status = "Episode details unavailable: playback did not start".into();
+                    self.fail(error, Retry::Playback);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn retry(&mut self) {
+        let retry = self.retry.take();
+        self.error = None;
+        match retry {
+            Some(Retry::Search) => self.search(),
+            Some(Retry::Episodes) => self.load_episodes(),
+            Some(Retry::Metadata) => self.load_metadata(),
+            Some(Retry::EpisodeMetadata) => self.load_episode_metadata(),
+            Some(Retry::Playback) => {
+                if let Some(index) = self.playing_episode {
+                    self.launch(index);
+                }
+            }
+            None => {}
+        }
+    }
+
+    pub fn key(&mut self, key: KeyEvent) -> bool {
+        if key.kind == KeyEventKind::Release {
+            return false;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'q')) {
+            return true;
+        }
+        if key.code == KeyCode::F(2) {
+            self.motion = !self.motion;
+            self.effect = Self::entrance(self.screen);
+            return false;
+        }
+        if self.screen == Screen::Home {
+            match key.code {
+                KeyCode::Enter => self.search(),
+                KeyCode::Backspace => {
+                    self.query.pop();
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => self.query.clear(),
+                KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                    if self.query.len() < 256 && !c.is_control() {
+                        self.query.push(c);
+                    }
+                }
+                KeyCode::Esc => return true,
+                _ => {}
+            }
+            return false;
+        }
+        match key.code {
+            KeyCode::Char('q') => return true,
+            KeyCode::Char('r') => self.retry(),
+            KeyCode::Char('s') => {
+                self.synopsis = !self.synopsis;
+                self.ensure_selected_episode_preview();
+            }
+            KeyCode::Char('d') if self.screen == Screen::Episodes => self.dub = !self.dub,
+            KeyCode::Char('/') => {
+                self.stop_player();
+                self.search_id += 1;
+                self.invalidate_show();
+                self.searching = false;
+                self.transition(Screen::Home);
+            }
+            KeyCode::Esc | KeyCode::Backspace => match self.screen {
+                Screen::Playing => {
+                    self.stop_player();
+                    self.transition(Screen::Episodes);
+                }
+                Screen::Episodes => {
+                    self.invalidate_show();
+                    self.transition(Screen::Results);
+                }
+                Screen::Results => {
+                    self.search_id += 1;
+                    self.searching = false;
+                    self.transition(Screen::Home);
+                }
+                Screen::Home => {}
+            },
+            KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
+            KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
+            KeyCode::PageDown => self.move_selection(10),
+            KeyCode::PageUp => self.move_selection(-10),
+            KeyCode::Enter => match self.screen {
+                Screen::Results => self.open_show(),
+                Screen::Episodes => {
+                    if let Some(index) = self.episode_list.selected() {
+                        self.launch(index);
+                    }
+                }
+                _ => {}
+            },
+            KeyCode::Char(' ') if self.screen == Screen::Playing => self.control(Control::Pause),
+            KeyCode::Left if self.screen == Screen::Playing => self.control(Control::Seek(-10.0)),
+            KeyCode::Right if self.screen == Screen::Playing => self.control(Control::Seek(10.0)),
+            KeyCode::Char('n') if self.screen == Screen::Playing => {
+                if let Some(index) = self.playing_episode {
+                    if index + 1 < self.episodes.len() {
+                        self.launch(index + 1);
+                    }
+                }
+            }
+            KeyCode::Char('p') if self.screen == Screen::Playing => {
+                if let Some(index) = self.playing_episode {
+                    if index > 0 {
+                        self.launch(index - 1);
+                    }
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn control(&self, command: Control) {
+        if let Some(controls) = &self.controls {
+            let _ = controls.send(command);
+        }
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        let (state, len) = match self.screen {
+            Screen::Results => (&mut self.show_list, self.shows.len()),
+            Screen::Episodes => (&mut self.episode_list, self.episodes.len()),
+            _ => return,
+        };
+        if len > 0 {
+            let index = state.selected().unwrap_or(0).saturating_add_signed(delta).min(len - 1);
+            state.select(Some(index));
+            if self.screen == Screen::Episodes {
+                self.ensure_selected_episode_preview();
+            }
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.stop_player();
+    }
+}
+
+struct TerminalGuard;
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        restore_terminal();
+    }
+}
+fn restore_terminal() {
+    let _ = disable_raw_mode();
+    let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+}
+
+fn interactive(motion: bool) -> Result<()> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        bail!("AniTUI needs an interactive terminal. Use --help or --smoke QUERY for noninteractive use.");
+    }
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore_terminal();
+        previous_hook(info);
+    }));
+    enable_raw_mode()?;
+    let _guard = TerminalGuard;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    let picker = if std::env::var_os("ANITUI_HALFBLOCKS").is_some() {
+        Picker::halfblocks()
+    } else {
+        Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks())
+    };
+    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    terminal.clear()?;
+    let mut app = App::new(motion, picker);
+    let mut last_frame = Instant::now();
+    loop {
+        app.messages();
+        let elapsed = last_frame.elapsed();
+        last_frame = Instant::now();
+        terminal.draw(|frame| ui::draw(frame, &mut app, elapsed))?;
+        let poll_ms = if app.motion {
+            33
+        } else if app.searching || app.loading_episodes || app.launching || app.screen == Screen::Playing {
+            120
+        } else {
+            250
+        };
+        if event::poll(Duration::from_millis(poll_ms))? {
+            if let Event::Key(key) = event::read()? {
+                if app.key(key) {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn smoke(query: &str) -> Result<()> {
+    let shows = backend::search(query).context("Backend search failed")?;
+    let show = shows.first().context("Search returned no shows")?;
+    let episodes = backend::episodes(&show.id).context("Episode listing failed")?;
+    let metadata = media::lookup(show.anilist_id, show.mal_id, &show.title).context("AniList metadata failed")?;
+    let artwork = match metadata.cover_url.as_deref() {
+        Some(url) => {
+            let image = media::cover(url).context("Artwork download failed")?;
+            Some(serde_json::json!({"width": image.width(), "height": image.height()}))
+        }
+        None => None,
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "query": query, "results": shows.len(), "show": {"id": show.id, "title": show.title, "anilist_id": show.anilist_id, "mal_id": show.mal_id},
+            "episodes": episodes.iter().map(|episode| &episode.number).collect::<Vec<_>>(),
+            "metadata": {"title": metadata.title, "episodes": metadata.episodes, "cover_url": metadata.cover_url},
+            "artwork": artwork, "playback_launched": false
+        }))?
+    );
+    Ok(())
+}
+
+fn smoke_player(path: &str) -> Result<()> {
+    let path = std::fs::canonicalize(path).context("Local smoke media does not exist")?;
+    if !path.is_file() {
+        bail!("--smoke-player requires a local media file");
+    }
+    let stream = backend::Stream {
+        url: path.to_string_lossy().into_owned(),
+        referer: String::new(),
+        subtitles: None,
+        audio: None,
+        mal_id: None,
+    };
+    let mut player = player::launch(&stream, "AniTUI local playback check")?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let initial = loop {
+        let state = player.snapshot()?;
+        if state.connected && state.duration > 0.0 {
+            break state;
+        }
+        if Instant::now() >= deadline {
+            bail!("IINA did not report actual playback telemetry within 20 seconds");
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    player.toggle_pause()?;
+    loop {
+        let state = player.snapshot()?;
+        if state.connected && state.paused != initial.paused {
+            break;
+        }
+        if Instant::now() >= deadline {
+            bail!("IINA did not acknowledge the pause toggle");
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    player.seek(1.0)?;
+    let state = loop {
+        let state = player.snapshot()?;
+        if state.connected && state.position > initial.position + 0.4 {
+            break state;
+        }
+        if Instant::now() >= deadline {
+            bail!("IINA did not report the requested seek");
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "connected": state.connected, "position": state.position, "duration": state.duration,
+            "paused": state.paused, "pause_toggle_verified": true, "seek_verified": true,
+        }))?
+    );
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("--help" | "-h") => {
+            println!("AniTUI — an anime terminal companion for IINA\n\nUsage:\n  anitui [--no-motion]\n  anitui --smoke QUERY\n  anitui --resolve SHOW_ID EPISODE [--dub]\n  anitui --smoke-player LOCAL_MEDIA\n\n--smoke searches the real provider, lists episodes and fetches AniList artwork.\n--resolve resolves only the explicitly requested stream; never starts playback.\n--smoke-player launches only your supplied local file and checks actual IINA IPC.\n\nKeys: Enter select · arrows/j/k navigate · / search · Esc back · q quit\n      F2 motion · d sub/dub (episodes) · s reveal synopsis · r retry\n      Space pause · left/right seek 10s · n/p next/previous episode\n      Ctrl-C exits everywhere; Esc exits from search.\n\nSet ANITUI_HALFBLOCKS=1 for portable Unicode artwork.\nNo API key required. Use only media you are authorized to access.");
+            Ok(())
+        }
+        Some("--smoke") => smoke(&args.next().context("Usage: anitui --smoke QUERY")?),
+        Some("--smoke-player") => smoke_player(&args.next().context("Usage: anitui --smoke-player LOCAL_MEDIA")?),
+        Some("--resolve") => {
+            let id = args.next().context("Usage: anitui --resolve SHOW_ID EPISODE [--dub]")?;
+            let episode = args.next().context("An episode number is required")?;
+            let dub = match args.next().as_deref() {
+                None => false,
+                Some("--dub") => true,
+                Some(_) => bail!("Expected --dub"),
+            };
+            let stream = backend::resolve(&id, &episode, dub)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "url": stream.url, "referer": stream.referer, "subtitles": stream.subtitles,
+                    "audio": stream.audio, "mal_id": stream.mal_id, "playback_launched": false
+                }))?
+            );
+            Ok(())
+        }
+        Some("--no-motion") => interactive(false),
+        None => interactive(std::env::var_os("REDUCE_MOTION").is_none()),
+        Some(flag) => bail!("Unknown argument {flag:?}. See anitui --help."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_search_cannot_replace_new_results() {
+        let mut app = App::new(false, Picker::halfblocks());
+        app.search_id = 2;
+        app.tx
+            .send(Message::Search(
+                1,
+                Ok(vec![backend::Show {
+                    id: "old".into(),
+                    title: "old".into(),
+                    anilist_id: None,
+                    mal_id: None,
+                }]),
+            ))
+            .unwrap();
+        app.messages();
+        assert!(app.shows.is_empty());
+        app.tx
+            .send(Message::Search(
+                2,
+                Ok(vec![backend::Show {
+                    id: "new".into(),
+                    title: "new".into(),
+                    anilist_id: Some(1),
+                    mal_id: Some(2),
+                }]),
+            ))
+            .unwrap();
+        app.messages();
+        assert_eq!(app.shows[0].id, "new");
+        app.move_selection(-10);
+        assert_eq!(app.show_list.selected(), Some(0));
+    }
+
+    #[test]
+    fn metadata_generation_is_independent_of_episode_listing() {
+        let mut app = App::new(false, Picker::halfblocks());
+        app.show_id = 4;
+        app.metadata_id = 8;
+        app.loading_episodes = true;
+        app.metadata_status = "Loading".into();
+        app.artwork_status = "Loading".into();
+        app.tx.send(Message::Metadata(7, Err(anyhow::anyhow!("stale lookup")))).unwrap();
+        app.tx.send(Message::Cover(7, Err(anyhow::anyhow!("stale artwork")))).unwrap();
+        app.messages();
+        assert_eq!(app.metadata_status, "Loading");
+        assert_eq!(app.artwork_status, "Loading");
+        assert!(app.retry.is_none());
+        assert!(app.loading_episodes);
+        app.tx
+            .send(Message::Metadata(
+                8,
+                Ok(media::Metadata {
+                    title: "Authoritative title".into(),
+                    native_title: None,
+                    synopsis: String::new(),
+                    cover_url: None,
+                    episodes: Some(12),
+                    format: Some("TV".into()),
+                    status: Some("FINISHED".into()),
+                    season_year: Some(2023),
+                    score: Some(90),
+                    genres: vec!["Fantasy".into()],
+                    studio: Some("Madhouse".into()),
+                    duration: Some(24),
+                    streaming_episodes: vec![],
+                }),
+            ))
+            .unwrap();
+        app.tx
+            .send(Message::Episodes(4, Ok(vec![backend::Episode { number: "1".into() }])))
+            .unwrap();
+        app.messages();
+        assert_eq!(app.metadata.as_ref().unwrap().title, "Authoritative title");
+        assert_eq!(app.artwork_status, "No artwork available");
+        assert_eq!(app.episodes[0].number, "1");
+        assert!(!app.loading_episodes);
+        app.tx
+            .send(Message::Metadata(
+                7,
+                Ok(media::Metadata {
+                    title: "Stale title".into(),
+                    native_title: None,
+                    synopsis: String::new(),
+                    cover_url: None,
+                    episodes: None,
+                    format: None,
+                    status: None,
+                    season_year: None,
+                    score: None,
+                    genres: vec![],
+                    studio: None,
+                    duration: None,
+                    streaming_episodes: vec![],
+                }),
+            ))
+            .unwrap();
+        app.messages();
+        assert_eq!(app.metadata.as_ref().unwrap().title, "Authoritative title");
+    }
+
+    #[test]
+    fn leaving_show_releases_loading_and_rejects_old_results() {
+        let mut app = App::new(false, Picker::halfblocks());
+        app.screen = Screen::Episodes;
+        app.show_id = 4;
+        app.metadata_id = 8;
+        app.loading_episodes = true;
+        app.mal_id = Some(52991);
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.screen == Screen::Results);
+        assert!(!app.loading_episodes);
+        assert!(app.mal_id.is_none());
+        assert_eq!(app.show_id, 5);
+        assert_eq!(app.metadata_id, 9);
+        app.loading_episodes = true;
+        app.tx.send(Message::Episodes(4, Err(anyhow::anyhow!("old show")))).unwrap();
+        app.tx.send(Message::Metadata(8, Err(anyhow::anyhow!("old metadata")))).unwrap();
+        app.messages();
+        assert!(app.loading_episodes);
+        assert!(app.error.is_none());
+        assert!(app.retry.is_none());
+        app.tx
+            .send(Message::Episodes(5, Ok(vec![backend::Episode { number: "2".into() }])))
+            .unwrap();
+        app.messages();
+        assert!(!app.loading_episodes);
+        assert_eq!(app.episodes[0].number, "2");
+        app.loading_episodes = true;
+        app.invalidate_show();
+        assert!(!app.loading_episodes);
+    }
+
+    #[test]
+    fn back_cancels_search_without_stranding_search_flag() {
+        let mut app = App::new(false, Picker::halfblocks());
+        app.screen = Screen::Results;
+        app.search_id = 3;
+        app.searching = true;
+        app.key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert!(app.screen == Screen::Home);
+        assert!(!app.searching);
+        app.tx.send(Message::Search(3, Err(anyhow::anyhow!("cancelled search")))).unwrap();
+        app.messages();
+        assert!(app.error.is_none());
+        assert!(app.retry.is_none());
+    }
+
+    #[test]
+    fn episode_metadata_is_scoped_to_active_playback() {
+        let mut app = App::new(false, Picker::halfblocks());
+        let old_id = app.playback_id.load(Ordering::SeqCst);
+        app.episode_metadata_status = "Loading".into();
+        app.stop_player();
+        assert!(app.episode_metadata_status.is_empty());
+        app.tx
+            .send(Message::EpisodeMetadata(
+                old_id,
+                1,
+                Ok(media::EpisodeMetadata {
+                    title: "Old episode".into(),
+                    synopsis: "Old synopsis".into(),
+                    aired: None,
+                    score: None,
+                }),
+            ))
+            .unwrap();
+        app.messages();
+        assert!(app.episode_metadata.is_none());
+        let id = app.playback_id.load(Ordering::SeqCst);
+        app.tx
+            .send(Message::EpisodeMetadata(
+                id,
+                1,
+                Ok(media::EpisodeMetadata {
+                    title: "Current episode".into(),
+                    synopsis: "Current synopsis".into(),
+                    aired: Some("2026-01-01".into()),
+                    score: Some(4.8),
+                }),
+            ))
+            .unwrap();
+        app.messages();
+        assert_eq!(app.episode_metadata.as_ref().unwrap().title, "Current episode");
+        app.stop_player();
+        assert!(app.episode_metadata.is_none());
+    }
+
+    #[test]
+    fn launch_retains_authoritative_mal_id_despite_existing_metadata() {
+        let mut app = App::new(false, Picker::halfblocks());
+        app.metadata = Some(media::Metadata {
+            title: "Title match".into(),
+            native_title: None,
+            synopsis: String::new(),
+            cover_url: None,
+            episodes: None,
+            format: None,
+            status: None,
+            season_year: None,
+            score: None,
+            genres: vec![],
+            studio: None,
+            duration: None,
+            streaming_episodes: vec![],
+        });
+        app.launching = true;
+        let id = app.playback_id.load(Ordering::SeqCst);
+        app.tx.send(Message::Launched(id, Some(52991))).unwrap();
+        app.messages();
+        assert_eq!(app.mal_id, Some(52991));
+        assert!(!app.launching);
+        app.tx.send(Message::Launched(id, None)).unwrap();
+        app.messages();
+        assert_eq!(app.mal_id, Some(52991));
+    }
+}

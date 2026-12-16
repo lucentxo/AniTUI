@@ -2,6 +2,9 @@
 
 version_number="5.2.4"
 
+machine_mode=0
+[ "${1:-}" = "--backend" ] && machine_mode=1
+
 # UI
 
 # shellcheck disable=SC2086
@@ -35,12 +38,20 @@ nth() {
 }
 
 die() {
-    printf "\33[2K\r\033[1;31m%s\033[0m\n" "$*" >&2
+    if [ "$machine_mode" = 1 ]; then
+        printf "%s\n" "$*" >&2
+    else
+        printf "\33[2K\r\033[1;31m%s\033[0m\n" "$*" >&2
+    fi
     exit 1
 }
 
 info() {
-    printf "\33[2K\r\033[1;34m%s\033[0m\n" "$*"
+    if [ "$machine_mode" = 1 ]; then
+        printf "%s\n" "$*" >&2
+    else
+        printf "\33[2K\r\033[1;34m%s\033[0m\n" "$*"
+    fi
 }
 
 help_info() {
@@ -88,7 +99,11 @@ help_info() {
       -N, --nextep-countdown
         Display a countdown to the next episode
       -U, --update
-        Update the script
+        Disabled in AniTUI; update this fork with git pull
+      --backend search QUERY
+      --backend episodes SHOW_ID
+      --backend resolve SHOW_ID EPISODE sub|dub
+        Noninteractive ANITUI1 NUL-delimited output; no menu or player
     Some example usages:
       %s -q 720p banana fish
       %s --skip -S 2 one piece
@@ -108,22 +123,7 @@ version_info() {
 # Bookkeeping
 
 update_script() {
-    info "[branch:$branch] Checking for Update.."
-    update="$($curl_exe --fail-with-body -sL -A "$agent" "https://raw.githubusercontent.com/pystardust/ani-cli/$branch/ani-cli")" || die "[branch:$branch] Connection error: $update"
-    new_version="$(printf "%s" "$update" | sed -nE 's|^version_number="([^"]+)"$|\1|p')"
-    [ -z "$new_version" ] && die "[branch:$branch] Invalid response."
-    printf "%s" "$update" | grep -q "^version_number" || die "[branch:$branch] Invalid response."
-    update="$(printf "%s\n" "$update" | diff -u "$0" -)"
-    if [ -z "$update" ]; then
-        info "[branch:$branch] Script is up to date :) ($version_number)"
-    else
-        if printf "%s\n" "$update" | patch "$0" -; then
-            info "[branch:$branch] Updated: $version_number -> $new_version"
-        else
-            die "[branch:$branch] Failed to update. Read the above line!"
-        fi
-    fi
-    exit 0
+    die "Self-update is disabled in AniTUI. Update this fork with git pull; upstream updates would overwrite AniTUI."
 }
 
 # checks if dependencies are present
@@ -482,6 +482,59 @@ play() {
 
 # MAIN
 
+backend() {
+    shift
+    _operation="${1:-}"
+    [ $# -gt 0 ] && shift
+    case "$_operation" in
+        search)
+            [ $# -eq 1 ] && [ -n "$1" ] || die "Usage: --backend search QUERY"
+            _results="$(miruro_search "$1")" || exit 1
+            printf 'ANITUI1\000search\000'
+            if [ -n "$_results" ]; then
+                printf "%s\n" "$_results" | while IFS="$(printf '\t')" read -r _id _title; do
+                    [ -n "$_id" ] && [ -n "$_title" ] || die "Malformed search result from provider"
+                    printf '%s\000%s\000' "$_id" "$_title"
+                done || exit 1
+            fi
+            ;;
+        episodes | resolve)
+            if [ "$_operation" = episodes ]; then
+                [ $# -eq 1 ] || die "Usage: --backend episodes SHOW_ID"
+            else
+                [ $# -eq 3 ] || die "Usage: --backend resolve SHOW_ID EPISODE sub|dub"
+                printf "%s\n" "$2" | grep -Eq '^[0-9]+([.][0-9]+)?$' || die "Invalid episode number"
+                case "$3" in sub | dub) ;; *) die "Audio mode must be sub or dub" ;; esac
+            fi
+            case "$1" in "" | *[!a-zA-Z0-9_:-]* | *..* | *: ) ;; esac
+            case "$1" in "" | *[!a-zA-Z0-9_:-]* | *..* ) die "Invalid show ID" ;; esac
+            anime_id="$1"
+            ep_list="$(miruro_episodes "$1")" || exit 1
+            [ -n "$ep_list" ] || die "Episodes not released yet!"
+            if [ "$_operation" = episodes ]; then
+                printf 'ANITUI1\000episodes\000'
+                printf "%s\n" "$ep_list" | while IFS= read -r _number; do
+                    [ -n "$_number" ] || continue
+                    printf "%s\n" "$_number" | grep -Eq '^[0-9]+([.][0-9]+)?$' || die "Malformed episode number from provider"
+                    printf '%s\000' "$_number"
+                done || exit 1
+            else
+                ep_no="$2"
+                mode="$3"
+                printf "%s\n" "$ep_list" | grep -Fxq "$ep_no" || die "Episode not available for this show"
+                miruro_media "$ep_no" "$mode" || die "No playable $mode source found for this episode"
+                select_quality best
+                [ -n "$video_link" ] || die "Provider returned an empty stream URL"
+                printf 'ANITUI1\000resolve\000%s\000%s\000%s\000%s\000%s\000' "$video_link" "$refr" "$sub_link" "$audio_link" "$mal_id"
+            fi
+            ;;
+        *) die "Usage: --backend search QUERY | episodes SHOW_ID | resolve SHOW_ID EPISODE sub|dub" ;;
+    esac
+    exit 0
+}
+
+case "${1:-}" in -U | --update) update_script ;; esac
+
 # setup
 miruro_base="https://miruro.cx"
 agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -494,6 +547,10 @@ quality="${ANI_CLI_QUALITY:-best}"
 exact_match="${ANI_CLI_EXACT:-0}"
 
 curl_exe=$(dep_ch_failover "curl_firefox135,curl_chrome136,curl_chrome116,curl_ff117,curl") || die "Program curl not found"
+
+if [ "$machine_mode" = 1 ]; then
+    backend "$@"
+fi
 
 case "$(uname -a | cut -d " " -f 1,3-)" in
     *Darwin*)

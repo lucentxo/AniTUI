@@ -46,6 +46,12 @@ pub fn launch(stream: &crate::backend::Stream, title: &str) -> Result<Player> {
     if !stream.referer.is_empty() {
         command.arg(format!("--mpv-referrer={}", stream.referer));
     }
+    if let Some(origin) = &stream.origin {
+        command.arg(format!("--mpv-http-header-fields=Origin: {origin}"));
+    }
+    if stream.hls && stream.subtitles.is_none() {
+        command.arg("--mpv-demuxer-lavf-format=hls");
+    }
     if let Some(subtitles) = &stream.subtitles {
         command.arg(format!("--mpv-sub-files={}", escape_list_value(subtitles)));
     }

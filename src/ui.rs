@@ -87,7 +87,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, elapsed: Duration) {
     footer(frame, app, rows[3]);
 
     if app.motion {
-        frame.render_effect(&mut app.effect, area, elapsed);
+        let effect_area = match app.screen {
+            Screen::Home | Screen::Results => area,
+            Screen::Episodes | Screen::Playing => rows[0],
+        };
+        frame.render_effect(&mut app.effect, effect_area, elapsed);
     }
 }
 
@@ -807,10 +811,10 @@ fn synopsis(frame: &mut Frame<'_>, app: &App, area: Rect) {
         "Hidden. Press s to reveal spoilers.".into()
     };
     let text = if matches!(app.screen, Screen::Playing) {
-        let episode = if !app.episode_metadata_status.is_empty() {
-            app.episode_metadata_status.as_str()
-        } else if !app.synopsis {
+        let episode = if !app.synopsis {
             "Hidden. Press s to reveal spoilers."
+        } else if !app.episode_metadata_status.is_empty() {
+            app.episode_metadata_status.as_str()
         } else {
             app.episode_metadata
                 .as_ref()
@@ -837,9 +841,16 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Screen::Episodes => "↑↓ choose   Enter play   d sub/dub   s synopsis   Esc back",
         Screen::Playing => "Esc stop / back   s synopsis   / search   q quit",
     };
+    let art_mode = match app.picker.protocol_type() {
+        ratatui_image::picker::ProtocolType::Kitty => "kitty",
+        ratatui_image::picker::ProtocolType::Iterm2 => "iterm2",
+        ratatui_image::picker::ProtocolType::Sixel => "sixel",
+        ratatui_image::picker::ProtocolType::Halfblocks => "halfblocks",
+    };
     let status = format!(
-        "F2 motion {}{}",
+        "F2 motion {}   F3 art: {}{}",
         if app.motion { "on" } else { "off" },
+        art_mode,
         if app.retry.is_some() { "   r retry" } else { "" }
     );
     frame.render_widget(

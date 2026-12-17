@@ -46,7 +46,7 @@ an upstream resolver update or `curl-impersonate`.
 | Now Playing | `Space` pauses, `Left`/`Right` seeks 10 seconds, `n`/`p` changes episode |
 | Details | `s` reveals/hides synopses, `r` retries failed requests |
 | Navigation | `Esc` goes back, `/` returns to search, `q` quits outside search |
-| Anywhere | `Ctrl-C` quits, `F2` toggles background motion & transitions |
+| Anywhere | `Ctrl-C` quits, `F2` toggles motion & transitions, `F3` cycles artwork protocol |
 
 Use `anitui --no-motion` or set `REDUCE_MOTION=1` to disable animation.
 Ghostty, Kitty, and iTerm2 support real artwork through terminal graphics.

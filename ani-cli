@@ -525,7 +525,7 @@ backend() {
                 miruro_media "$ep_no" "$mode" || die "No playable $mode source found for this episode"
                 select_quality best
                 [ -n "$video_link" ] || die "Provider returned an empty stream URL"
-                printf 'ANITUI1\000resolve\000%s\000%s\000%s\000%s\000%s\000' "$video_link" "$refr" "$sub_link" "$audio_link" "$mal_id"
+                printf 'ANITUI1\000resolve\000%s\000%s\000%s\000%s\000%s\000%s\000%s\000' "$video_link" "$refr" "$sub_link" "$audio_link" "$mal_id" "$origin" "$hls"
             fi
             ;;
         *) die "Usage: --backend search QUERY | episodes SHOW_ID | resolve SHOW_ID EPISODE sub|dub" ;;

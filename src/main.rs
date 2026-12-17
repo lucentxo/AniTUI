@@ -10,8 +10,12 @@ use crossterm::{
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
+use image::DynamicImage;
 use ratatui::{backend::CrosstermBackend, widgets::ListState, Terminal};
-use ratatui_image::{picker::Picker, protocol::StatefulProtocol};
+use ratatui_image::{
+    picker::{Picker, ProtocolType},
+    protocol::StatefulProtocol,
+};
 use std::{
     collections::{HashMap, HashSet},
     io::{self, IsTerminal},
@@ -47,9 +51,9 @@ enum Message {
     Episodes(u64, Result<Vec<backend::Episode>>),
     EpisodeSummaries(u64, Result<Vec<media::EpisodeSummary>>),
     EpisodeThumbnails(u64, Result<HashMap<u32, String>>),
-    EpisodeThumbnailImage(u64, u32, Result<StatefulProtocol>),
+    EpisodeThumbnailImage(u64, u32, Result<DynamicImage>),
     Metadata(u64, Result<media::Metadata>),
-    Cover(u64, Result<StatefulProtocol>),
+    Cover(u64, Result<DynamicImage>),
     EpisodeMetadata(u64, u32, Result<media::EpisodeMetadata>),
     Launched(u64, Option<u64>),
     Playback(u64, Result<player::Playback>),
@@ -73,6 +77,7 @@ pub struct App {
     pub episode_summaries: HashMap<u32, media::EpisodeSummary>,
     pub episode_thumb_urls: HashMap<u32, String>,
     pub episode_thumbs: HashMap<u32, StatefulProtocol>,
+    episode_thumb_images: HashMap<u32, DynamicImage>,
     thumb_inflight: HashSet<u32>,
     ep_meta_cache: HashMap<u32, media::EpisodeMetadata>,
     ep_meta_inflight: HashSet<u32>,
@@ -81,6 +86,7 @@ pub struct App {
     pub episode_metadata: Option<media::EpisodeMetadata>,
     pub episode_metadata_status: String,
     pub poster: Option<StatefulProtocol>,
+    poster_image: Option<DynamicImage>,
     pub artwork_status: String,
     pub metadata_status: String,
     pub playback: Option<player::Playback>,
@@ -103,12 +109,14 @@ pub struct App {
     pub effect: Effect,
     pub error: Option<String>,
     pub retry: Option<Retry>,
-    picker: Picker,
+    pub picker: Picker,
+    native_protocol: ProtocolType,
 }
 
 impl App {
     pub fn new(motion: bool, picker: Picker) -> Self {
         let (tx, rx) = mpsc::channel();
+        let native_protocol = picker.protocol_type();
         Self {
             screen: Screen::Home,
             query: String::new(),
@@ -120,12 +128,14 @@ impl App {
             episode_summaries: HashMap::new(),
             episode_thumb_urls: HashMap::new(),
             episode_thumbs: HashMap::new(),
+            episode_thumb_images: HashMap::new(),
             thumb_inflight: HashSet::new(),
             ep_meta_cache: HashMap::new(),
             ep_meta_inflight: HashSet::new(),
             playing_episode: None,
             metadata: None,
             poster: None,
+            poster_image: None,
             artwork_status: String::new(),
             metadata_status: String::new(),
             episode_metadata: None,
@@ -151,6 +161,28 @@ impl App {
             error: None,
             retry: None,
             picker,
+            native_protocol,
+        }
+    }
+
+    fn toggle_artwork_protocol(&mut self) {
+        let next = if self.picker.protocol_type() == ProtocolType::Halfblocks && self.native_protocol != ProtocolType::Halfblocks {
+            self.native_protocol
+        } else {
+            self.picker.protocol_type().next()
+        };
+        self.picker.set_protocol_type(next);
+        if let Some(img) = self.poster_image.clone() {
+            self.poster = Some(self.picker.new_resize_protocol(img));
+        }
+        let thumb_imgs: Vec<(u32, DynamicImage)> = self
+            .episode_thumb_images
+            .iter()
+            .map(|(&k, v)| (k, v.clone()))
+            .collect();
+        self.episode_thumbs.clear();
+        for (ep, img) in thumb_imgs {
+            self.episode_thumbs.insert(ep, self.picker.new_resize_protocol(img));
         }
     }
 
@@ -184,6 +216,7 @@ impl App {
         self.episode_summaries.clear();
         self.episode_thumb_urls.clear();
         self.episode_thumbs.clear();
+        self.episode_thumb_images.clear();
         self.thumb_inflight.clear();
         self.ep_meta_cache.clear();
         self.ep_meta_inflight.clear();
@@ -249,13 +282,13 @@ impl App {
         self.metadata_id += 1;
         self.metadata = None;
         self.poster = None;
+        self.poster_image = None;
         self.metadata_status = "Looking up AniList…".into();
         self.artwork_status = "Loading artwork…".into();
         let id = self.metadata_id;
         let anilist_id = self.anilist_id;
         let mal_id = self.mal_id;
         let tx = self.tx.clone();
-        let picker = self.picker.clone();
         thread::spawn(move || {
             match media::lookup(anilist_id, mal_id, &show.title) {
                 Ok(metadata) => {
@@ -264,8 +297,7 @@ impl App {
                         return;
                     }
                     if let Some(url) = url {
-                        let poster = media::cover(&url).map(|image| picker.new_resize_protocol(image));
-                        let _ = tx.send(Message::Cover(id, poster));
+                        let _ = tx.send(Message::Cover(id, media::cover(&url)));
                     }
                 }
                 Err(error) => {
@@ -308,10 +340,8 @@ impl App {
                 self.thumb_inflight.insert(ep_num);
                 let show_id = self.show_id;
                 let tx = self.tx.clone();
-                let picker = self.picker.clone();
                 thread::spawn(move || {
-                    let proto = media::cover(&url).map(|image| picker.new_resize_protocol(image));
-                    let _ = tx.send(Message::EpisodeThumbnailImage(show_id, ep_num, proto));
+                    let _ = tx.send(Message::EpisodeThumbnailImage(show_id, ep_num, media::cover(&url)));
                 });
             }
         }
@@ -473,8 +503,9 @@ impl App {
                 }
                 Message::EpisodeThumbnailImage(id, ep_num, result) if id == self.show_id => {
                     self.thumb_inflight.remove(&ep_num);
-                    if let Ok(proto) = result {
-                        self.episode_thumbs.insert(ep_num, proto);
+                    if let Ok(img) = result {
+                        self.episode_thumbs.insert(ep_num, self.picker.new_resize_protocol(img.clone()));
+                        self.episode_thumb_images.insert(ep_num, img);
                     }
                 }
                 Message::Metadata(id, result) if id == self.metadata_id => match result {
@@ -508,8 +539,9 @@ impl App {
                     }
                 },
                 Message::Cover(id, result) if id == self.metadata_id => match result {
-                    Ok(poster) => {
-                        self.poster = Some(poster);
+                    Ok(img) => {
+                        self.poster = Some(self.picker.new_resize_protocol(img.clone()));
+                        self.poster_image = Some(img);
                         self.artwork_status.clear();
                     }
                     Err(error) => {
@@ -534,8 +566,8 @@ impl App {
                                 self.episode_metadata = Some(metadata);
                                 self.episode_metadata_status.clear();
                             }
-                            Err(error) => {
-                                self.episode_metadata_status = format!("Episode details unavailable: {error:#}");
+                            Err(_error) => {
+                                self.episode_metadata_status = "Episode synopsis unavailable (Jikan unreachable)".into();
                                 if self.error.is_none() {
                                     self.retry = Some(Retry::EpisodeMetadata);
                                 }
@@ -601,6 +633,10 @@ impl App {
         if key.code == KeyCode::F(2) {
             self.motion = !self.motion;
             self.effect = Self::entrance(self.screen);
+            return false;
+        }
+        if key.code == KeyCode::F(3) {
+            self.toggle_artwork_protocol();
             return false;
         }
         if self.screen == Screen::Home {
@@ -740,7 +776,10 @@ fn interactive(motion: bool) -> Result<()> {
     let picker = if std::env::var_os("ANITUI_HALFBLOCKS").is_some() {
         Picker::halfblocks()
     } else {
-        Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks())
+        match Picker::from_query_stdio() {
+            Ok(p) if p.font_size().width > 0 && p.font_size().height > 0 => p,
+            _ => Picker::halfblocks(),
+        }
     };
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     terminal.clear()?;
@@ -801,6 +840,8 @@ fn smoke_player(path: &str) -> Result<()> {
     let stream = backend::Stream {
         url: path.to_string_lossy().into_owned(),
         referer: String::new(),
+        origin: None,
+        hls: false,
         subtitles: None,
         audio: None,
         mal_id: None,
@@ -853,7 +894,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("--help" | "-h") => {
-            println!("AniTUI — an anime terminal companion for IINA\n\nUsage:\n  anitui [--no-motion]\n  anitui --smoke QUERY\n  anitui --resolve SHOW_ID EPISODE [--dub]\n  anitui --smoke-player LOCAL_MEDIA\n\n--smoke searches the real provider, lists episodes and fetches AniList artwork.\n--resolve resolves only the explicitly requested stream; never starts playback.\n--smoke-player launches only your supplied local file and checks actual IINA IPC.\n\nKeys: Enter select · arrows/j/k navigate · / search · Esc back · q quit\n      F2 motion · d sub/dub (episodes) · s reveal synopsis · r retry\n      Space pause · left/right seek 10s · n/p next/previous episode\n      Ctrl-C exits everywhere; Esc exits from search.\n\nSet ANITUI_HALFBLOCKS=1 for portable Unicode artwork.\nNo API key required. Use only media you are authorized to access.");
+            println!("AniTUI — an anime terminal companion for IINA\n\nUsage:\n  anitui [--no-motion]\n  anitui --smoke QUERY\n  anitui --resolve SHOW_ID EPISODE [--dub]\n  anitui --smoke-player LOCAL_MEDIA\n\n--smoke searches the real provider, lists episodes and fetches AniList artwork.\n--resolve resolves only the explicitly requested stream; never starts playback.\n--smoke-player launches only your supplied local file and checks actual IINA IPC.\n\nKeys: Enter select · arrows/j/k navigate · / search · Esc back · q quit\n      F2 motion · F3 artwork mode · d sub/dub (episodes) · s reveal synopsis · r retry\n      Space pause · left/right seek 10s · n/p next/previous episode\n      Ctrl-C exits everywhere; Esc exits from search.\n\nSet ANITUI_HALFBLOCKS=1 for portable Unicode artwork.\nNo API key required. Use only media you are authorized to access.");
             Ok(())
         }
         Some("--smoke") => smoke(&args.next().context("Usage: anitui --smoke QUERY")?),
@@ -870,7 +911,8 @@ fn main() -> Result<()> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
-                    "url": stream.url, "referer": stream.referer, "subtitles": stream.subtitles,
+                    "url": stream.url, "referer": stream.referer, "origin": stream.origin,
+                    "hls": stream.hls, "subtitles": stream.subtitles,
                     "audio": stream.audio, "mal_id": stream.mal_id, "playback_launched": false
                 }))?
             );

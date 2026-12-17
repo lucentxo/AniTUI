@@ -18,6 +18,8 @@ pub struct Episode {
 pub struct Stream {
     pub url: String,
     pub referer: String,
+    pub origin: Option<String>,
+    pub hls: bool,
     pub subtitles: Option<String>,
     pub audio: Option<String>,
     pub mal_id: Option<u64>,
@@ -123,7 +125,7 @@ pub fn resolve(id: &str, episode: &str, dub: bool) -> Result<Stream> {
     validate_episode(episode)?;
     let output = invoke(&["resolve", id, episode, if dub { "dub" } else { "sub" }])?;
     let values = fields(&output, "resolve")?;
-    ensure!(values.len() == 5, "Incomplete stream response from provider");
+    ensure!(values.len() == 5 || values.len() == 7, "Incomplete stream response from provider");
     let optional_url = |value: &str| -> Result<Option<String>> {
         if value.is_empty() { Ok(None) } else { web_url(value).map(Some) }
     };
@@ -134,9 +136,16 @@ pub fn resolve(id: &str, episode: &str, dub: bool) -> Result<Stream> {
         ensure!(id > 0, "Invalid MyAnimeList ID from provider");
         Some(id)
     };
+    let origin = match values.get(5).copied() {
+        Some(val) => optional_url(val)?,
+        None => None,
+    };
+    let hls = values.get(6).is_some_and(|val| *val == "1");
     Ok(Stream {
         url: web_url(values[0])?,
         referer: optional_url(values[1])?.unwrap_or_default(),
+        origin,
+        hls,
         subtitles: optional_url(values[2])?,
         audio: optional_url(values[3])?,
         mal_id,
@@ -149,11 +158,13 @@ mod tests {
 
     #[test]
     fn protocol_preserves_fields_and_rejects_truncation() {
-        let response = b"ANITUI1\0resolve\0https://video.test/a.m3u8?x=1&y=2\0https://embed.test/\0\0https://video.test/audio.m3u8\042\0";
+        let response = b"ANITUI1\0resolve\0https://video.test/a.m3u8?x=1&y=2\0https://embed.test/\0\0https://video.test/audio.m3u8\042\0https://embed.test\01\0";
         let decoded = fields(response, "resolve").unwrap();
-        assert_eq!(decoded.len(), 5);
+        assert_eq!(decoded.len(), 7);
         assert_eq!(decoded[2], "");
         assert_eq!(decoded[4], "42");
+        assert_eq!(decoded[5], "https://embed.test");
+        assert_eq!(decoded[6], "1");
         assert!(fields(&response[..response.len() - 1], "resolve").is_err());
         assert!(fields(response, "search").is_err());
         assert!(validate_id("show-123;touch /tmp/injected").is_err());

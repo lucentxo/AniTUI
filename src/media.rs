@@ -2,7 +2,6 @@ use anyhow::{bail, Context, Result};
 use image::{DynamicImage, ImageReader, Limits};
 use reqwest::blocking::{Client, Response};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -35,8 +34,11 @@ pub struct Metadata {
 pub struct EpisodeSummary {
     pub number: u32,
     pub title: String,
+    pub synopsis: Option<String>,
     pub aired: Option<String>,
     pub score: Option<f64>,
+    pub runtime: Option<u32>,
+    pub thumbnail: Option<String>,
     pub filler: bool,
     pub recap: bool,
 }
@@ -47,6 +49,7 @@ pub struct EpisodeMetadata {
     pub synopsis: String,
     pub aired: Option<String>,
     pub score: Option<f64>,
+    pub runtime: Option<u32>,
 }
 
 static HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
@@ -56,7 +59,7 @@ fn client() -> Result<&'static Client> {
         return Ok(c);
     }
     let built = Client::builder()
-        .user_agent("AniTUI/0.2 (AniList and Jikan metadata)")
+        .user_agent("AniTUI/0.2 (AniList and AniZip metadata)")
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(8))
         .pool_max_idle_per_host(6)
@@ -224,99 +227,160 @@ fn parse_streaming_episode(item: &Value, fallback_num: u32) -> Option<StreamingE
     })
 }
 
-pub fn episodes_batch(mal_id: u64) -> Result<Vec<EpisodeSummary>> {
-    if mal_id == 0 || mal_id > i32::MAX as u64 {
-        bail!("Invalid MyAnimeList identifier");
+pub fn episode_guide(anilist_id: Option<u64>, mal_id: Option<u64>) -> Result<Vec<EpisodeSummary>> {
+    if let Ok(list) = anizip_episodes(anilist_id, mal_id) {
+        if !list.is_empty() {
+            return Ok(list);
+        }
     }
-    let response = client()?
-        .get(format!("https://api.jikan.moe/v4/anime/{mal_id}/episodes?page=1"))
-        .send()
-        .context("Jikan episode list request failed")?;
-    let data: Value = serde_json::from_slice(&limited_body(response, 2 * 1024 * 1024)?)?;
-    let items = data["data"]
-        .as_array()
-        .context("Jikan returned no episode list")?;
-    Ok(items
-        .iter()
-        .filter_map(|item| {
-            let number = item["mal_id"].as_u64().and_then(|n| u32::try_from(n).ok())?;
-            let title = item["title"]
-                .as_str()
-                .map(|t| plain_text(t, 200))
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| format!("Episode {number}"));
-            let aired = item["aired"]
-                .as_str()
-                .map(|d| plain_text(d.split('T').next().unwrap_or(d), 40))
-                .filter(|d| !d.is_empty());
-            let score = item["score"].as_f64().filter(|s| s.is_finite() && *s > 0.0);
-            Some(EpisodeSummary {
-                number,
-                title,
-                aired,
-                score,
-                filler: item["filler"].as_bool().unwrap_or(false),
-                recap: item["recap"].as_bool().unwrap_or(false),
-            })
-        })
-        .collect())
-}
-
-pub fn episode_thumbnails(mal_id: u64) -> Result<HashMap<u32, String>> {
-    if mal_id == 0 || mal_id > i32::MAX as u64 {
-        bail!("Invalid MyAnimeList identifier");
-    }
-    let response = client()?
-        .get(format!("https://api.jikan.moe/v4/anime/{mal_id}/videos/episodes"))
-        .send()
-        .context("Jikan episode thumbnails request failed")?;
-    let data: Value = serde_json::from_slice(&limited_body(response, 2 * 1024 * 1024)?)?;
-    let mut map = HashMap::new();
-    if let Some(items) = data["data"].as_array() {
-        for item in items {
-            let Some(num) = item["mal_id"].as_u64().and_then(|n| u32::try_from(n).ok()) else {
-                continue;
-            };
-            if let Some(url) = item["images"]["jpg"]["image_url"].as_str() {
-                if url.starts_with("https://") {
-                    map.insert(num, url.to_owned());
-                }
+    if let Some(id) = anilist_id {
+        if let Ok(list) = kitsu_episodes(id) {
+            if !list.is_empty() {
+                return Ok(list);
             }
         }
     }
-    Ok(map)
+    bail!("Episode details unavailable")
 }
 
-pub fn episode(mal_id: u64, number: &str) -> Result<EpisodeMetadata> {
-    let number = number
-        .parse::<u32>()
-        .ok()
-        .filter(|number| *number > 0)
-        .context("Episode metadata unavailable for noninteger specials or unnumbered episodes")?;
-    if mal_id == 0 || mal_id > i32::MAX as u64 {
-        bail!("Invalid MyAnimeList identifier");
-    }
-    let response = client()?
-        .get(format!("https://api.jikan.moe/v4/anime/{mal_id}/episodes/{number}"))
-        .send()
-        .context("Jikan episode request failed")?;
-    let data: Value = serde_json::from_slice(&limited_body(response, 1024 * 1024)?)?;
-    episode_metadata(&data["data"], number)
+fn anizip_episodes(anilist_id: Option<u64>, mal_id: Option<u64>) -> Result<Vec<EpisodeSummary>> {
+    let url = if let Some(id) = anilist_id.filter(|&id| id > 0) {
+        format!("https://api.ani.zip/mappings?anilist_id={id}")
+    } else if let Some(id) = mal_id.filter(|&id| id > 0) {
+        format!("https://api.ani.zip/mappings?mal_id={id}")
+    } else {
+        bail!("No AniList or MyAnimeList ID for AniZip lookup");
+    };
+    let response = client()?.get(&url).send().context("AniZip request failed")?;
+    let data: Value = serde_json::from_slice(&limited_body(response, 4 * 1024 * 1024)?)?;
+    parse_anizip_payload(&data)
 }
 
-fn episode_metadata(entry: &Value, number: u32) -> Result<EpisodeMetadata> {
-    if entry["mal_id"].as_u64() != Some(u64::from(number)) {
-        bail!("Jikan has no matching metadata for this episode");
-    }
-    Ok(EpisodeMetadata {
-        title: plain_text(entry["title"].as_str().unwrap_or(""), 300),
-        synopsis: plain_text(entry["synopsis"].as_str().unwrap_or(""), 12_000),
-        aired: entry["aired"]
+fn parse_anizip_payload(data: &Value) -> Result<Vec<EpisodeSummary>> {
+    let episodes_obj = data["episodes"]
+        .as_object()
+        .context("AniZip returned no episodes map")?;
+    let mut list = Vec::new();
+    for (key, item) in episodes_obj {
+        let Ok(number) = key.parse::<u32>() else {
+            continue;
+        };
+        if number == 0 {
+            continue;
+        }
+        let raw_title = item["title"]["en"]
             .as_str()
-            .map(|date| plain_text(date.split('T').next().unwrap_or(date), 40))
-            .filter(|date| !date.is_empty()),
-        score: entry["score"].as_f64().filter(|s| s.is_finite() && *s > 0.0),
-    })
+            .or_else(|| item["title"]["x-jat"].as_str())
+            .or_else(|| item["title"]["ja"].as_str())
+            .unwrap_or("");
+        let title = plain_text(&raw_title.replace('`', "'"), 200);
+        let title = if title.is_empty() {
+            format!("Episode {number}")
+        } else {
+            title
+        };
+        let raw_syn = item["overview"]
+            .as_str()
+            .or_else(|| item["summary"].as_str())
+            .unwrap_or("");
+        let synopsis = Some(plain_text(&raw_syn.replace('`', "'"), 12_000))
+            .filter(|s| !s.is_empty());
+        let aired = item["airDate"]
+            .as_str()
+            .or_else(|| item["airdate"].as_str())
+            .map(|d| plain_text(d.split('T').next().unwrap_or(d), 40))
+            .filter(|d| !d.is_empty());
+        let score = item["rating"]
+            .as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .or_else(|| item["rating"].as_f64())
+            .filter(|s| s.is_finite() && *s > 0.0);
+        let runtime = item["runtime"]
+            .as_u64()
+            .or_else(|| item["length"].as_u64())
+            .and_then(|r| u32::try_from(r).ok())
+            .filter(|&r| r > 0);
+        let thumbnail = item["image"]
+            .as_str()
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_owned);
+        list.push(EpisodeSummary {
+            number,
+            title,
+            synopsis,
+            aired,
+            score,
+            runtime,
+            thumbnail,
+            filler: false,
+            recap: false,
+        });
+    }
+    list.sort_by_key(|ep| ep.number);
+    Ok(list)
+}
+
+fn kitsu_episodes(anilist_id: u64) -> Result<Vec<EpisodeSummary>> {
+    let map_url = format!(
+        "https://kitsu.io/api/edge/mappings?filter[externalSite]=anilist/anime&filter[externalId]={anilist_id}&include=item"
+    );
+    let response = client()?.get(&map_url).send().context("Kitsu mapping request failed")?;
+    let data: Value = serde_json::from_slice(&limited_body(response, 1024 * 1024)?)?;
+    let kitsu_id = data["data"]
+        .as_array()
+        .and_then(|arr| arr.first())
+        .and_then(|item| item["relationships"]["item"]["data"]["id"].as_str())
+        .context("Kitsu has no mapping for this show")?;
+
+    let ep_url = format!(
+        "https://kitsu.io/api/edge/anime/{kitsu_id}/episodes?page[limit]=20&sort=number"
+    );
+    let ep_resp = client()?.get(&ep_url).send().context("Kitsu episodes request failed")?;
+    let ep_data: Value = serde_json::from_slice(&limited_body(ep_resp, 2 * 1024 * 1024)?)?;
+    let items = ep_data["data"].as_array().context("Kitsu returned no episodes")?;
+    let mut list = Vec::new();
+    for item in items {
+        let attr = &item["attributes"];
+        let Some(number) = attr["number"].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0) else {
+            continue;
+        };
+        let title = attr["canonicalTitle"]
+            .as_str()
+            .or_else(|| attr["titles"]["en_us"].as_str())
+            .or_else(|| attr["titles"]["en"].as_str())
+            .map(|t| plain_text(t, 200))
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| format!("Episode {number}"));
+        let synopsis = attr["synopsis"]
+            .as_str()
+            .or_else(|| attr["description"].as_str())
+            .map(|s| plain_text(s, 12_000))
+            .filter(|s| !s.is_empty());
+        let aired = attr["airdate"]
+            .as_str()
+            .map(|d| plain_text(d, 40))
+            .filter(|d| !d.is_empty());
+        let runtime = attr["length"]
+            .as_u64()
+            .and_then(|r| u32::try_from(r).ok())
+            .filter(|&r| r > 0);
+        let thumbnail = attr["thumbnail"]["original"]
+            .as_str()
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_owned);
+        list.push(EpisodeSummary {
+            number,
+            title,
+            synopsis,
+            aired,
+            score: None,
+            runtime,
+            thumbnail,
+            filler: false,
+            recap: false,
+        });
+    }
+    Ok(list)
 }
 
 fn normalized_title(title: &str) -> String {
@@ -430,18 +494,28 @@ mod tests {
     }
 
     #[test]
-    fn episode_metadata_matches_number_and_sanitizes_fields() {
-        let entry = json!({
-            "mal_id": 3, "title": "<b>Arrival</b>\u{1b}[31m",
-            "synopsis": "A &amp; B", "aired": "2020-04-12T00:00:00+00:00", "score": 4.5
+    fn anizip_payload_parses_and_sanitizes_episodes() {
+        let payload = json!({
+            "episodes": {
+                "1": {
+                    "title": { "en": "The Journey`s End" },
+                    "overview": "<b>Arrival</b>\u{1b}[31m &amp; Departure",
+                    "airDate": "2023-09-29T00:00:00Z",
+                    "rating": "8.13",
+                    "runtime": 26,
+                    "image": "https://artworks.thetvdb.com/ep1.jpg"
+                },
+                "S1": { "title": { "en": "Special" } }
+            }
         });
-        let metadata = episode_metadata(&entry, 3).unwrap();
-        assert_eq!(metadata.title, "Arrival");
-        assert_eq!(metadata.synopsis, "A & B");
-        assert_eq!(metadata.aired.as_deref(), Some("2020-04-12"));
-        assert_eq!(metadata.score, Some(4.5));
-        assert!(episode_metadata(&entry, 4).is_err());
-        assert!(episode_metadata(&Value::Null, 3).is_err());
-        assert!(episode(1, "12.5").unwrap_err().to_string().contains("noninteger specials"));
+        let episodes = parse_anizip_payload(&payload).unwrap();
+        assert_eq!(episodes.len(), 1);
+        assert_eq!(episodes[0].number, 1);
+        assert_eq!(episodes[0].title, "The Journey's End");
+        assert_eq!(episodes[0].synopsis.as_deref(), Some("Arrival & Departure"));
+        assert_eq!(episodes[0].aired.as_deref(), Some("2023-09-29"));
+        assert_eq!(episodes[0].score, Some(8.13));
+        assert_eq!(episodes[0].runtime, Some(26));
+        assert_eq!(episodes[0].thumbnail.as_deref(), Some("https://artworks.thetvdb.com/ep1.jpg"));
     }
 }

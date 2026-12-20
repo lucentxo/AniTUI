@@ -1,4 +1,5 @@
 mod backend;
+mod kitty;
 mod media;
 mod player;
 mod ui;
@@ -6,19 +7,30 @@ mod ui;
 use anyhow::{bail, Context, Result};
 use crossterm::{
     cursor::Show,
-    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+        KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    },
     execute,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{
+        disable_raw_mode, enable_raw_mode, BeginSynchronizedUpdate, EndSynchronizedUpdate,
+        EnterAlternateScreen, LeaveAlternateScreen,
+    },
 };
 use image::DynamicImage;
-use ratatui::{backend::CrosstermBackend, widgets::ListState, Terminal};
+use ratatui::{
+    backend::CrosstermBackend,
+    layout::{Position, Rect},
+    widgets::ListState,
+    Terminal,
+};
 use ratatui_image::{
     picker::{Picker, ProtocolType},
     protocol::StatefulProtocol,
 };
 use std::{
     collections::{HashMap, HashSet},
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
@@ -49,15 +61,24 @@ pub enum Retry {
 enum Message {
     Search(u64, Result<Vec<backend::Show>>),
     Episodes(u64, Result<Vec<backend::Episode>>),
-    EpisodeSummaries(u64, Result<Vec<media::EpisodeSummary>>),
-    EpisodeThumbnails(u64, Result<HashMap<u32, String>>),
+    EpisodeGuide(u64, Result<Vec<media::EpisodeSummary>>),
     EpisodeThumbnailImage(u64, u32, Result<DynamicImage>),
     Metadata(u64, Result<media::Metadata>),
     Cover(u64, Result<DynamicImage>),
-    EpisodeMetadata(u64, u32, Result<media::EpisodeMetadata>),
     Launched(u64, Option<u64>),
     Playback(u64, Result<player::Playback>),
     LaunchError(u64, anyhow::Error),
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct UiHits {
+    pub search_button: Rect,
+    pub motion_pill: Rect,
+    pub art_pill: Rect,
+    pub retry_pill: Rect,
+    pub dub_pill: Rect,
+    pub results_area: Rect,
+    pub episodes_area: Rect,
 }
 
 enum Control {
@@ -77,16 +98,18 @@ pub struct App {
     pub episode_summaries: HashMap<u32, media::EpisodeSummary>,
     pub episode_thumb_urls: HashMap<u32, String>,
     pub episode_thumbs: HashMap<u32, StatefulProtocol>,
-    episode_thumb_images: HashMap<u32, DynamicImage>,
     thumb_inflight: HashSet<u32>,
-    ep_meta_cache: HashMap<u32, media::EpisodeMetadata>,
-    ep_meta_inflight: HashSet<u32>,
+    pub episode_guide_loading: bool,
+    pub episode_guide_status: String,
     pub playing_episode: Option<usize>,
     pub metadata: Option<media::Metadata>,
     pub episode_metadata: Option<media::EpisodeMetadata>,
     pub episode_metadata_status: String,
     pub poster: Option<StatefulProtocol>,
-    poster_image: Option<DynamicImage>,
+    pub poster_image: Option<DynamicImage>,
+    pub poster_key: u64,
+    pub episode_thumb_images: HashMap<u32, DynamicImage>,
+    pub kitty: kitty::DirectKitty,
     pub artwork_status: String,
     pub metadata_status: String,
     pub playback: Option<player::Playback>,
@@ -110,7 +133,9 @@ pub struct App {
     pub error: Option<String>,
     pub retry: Option<Retry>,
     pub picker: Picker,
+    pub hits: UiHits,
     native_protocol: ProtocolType,
+    needs_clear: bool,
 }
 
 impl App {
@@ -130,12 +155,14 @@ impl App {
             episode_thumbs: HashMap::new(),
             episode_thumb_images: HashMap::new(),
             thumb_inflight: HashSet::new(),
-            ep_meta_cache: HashMap::new(),
-            ep_meta_inflight: HashSet::new(),
+            episode_guide_loading: false,
+            episode_guide_status: String::new(),
             playing_episode: None,
             metadata: None,
             poster: None,
             poster_image: None,
+            poster_key: 0,
+            kitty: kitty::DirectKitty::default(),
             artwork_status: String::new(),
             metadata_status: String::new(),
             episode_metadata: None,
@@ -154,24 +181,32 @@ impl App {
             loading_episodes: false,
             launching: false,
             dub: false,
-            synopsis: false,
+            synopsis: true,
             motion,
             started: Instant::now(),
             effect: Self::entrance(Screen::Home),
             error: None,
             retry: None,
             picker,
+            hits: UiHits::default(),
             native_protocol,
+            needs_clear: false,
         }
     }
 
     fn toggle_artwork_protocol(&mut self) {
-        let next = if self.picker.protocol_type() == ProtocolType::Halfblocks && self.native_protocol != ProtocolType::Halfblocks {
-            self.native_protocol
+        let next = if self.picker.protocol_type() == ProtocolType::Halfblocks {
+            if self.native_protocol != ProtocolType::Halfblocks {
+                self.native_protocol
+            } else {
+                ProtocolType::Kitty
+            }
         } else {
-            self.picker.protocol_type().next()
+            ProtocolType::Halfblocks
         };
         self.picker.set_protocol_type(next);
+        self.needs_clear = true;
+        let _ = self.kitty.clear_all(&mut io::stdout());
         if let Some(img) = self.poster_image.clone() {
             self.poster = Some(self.picker.new_resize_protocol(img));
         }
@@ -218,8 +253,8 @@ impl App {
         self.episode_thumbs.clear();
         self.episode_thumb_images.clear();
         self.thumb_inflight.clear();
-        self.ep_meta_cache.clear();
-        self.ep_meta_inflight.clear();
+        self.episode_guide_loading = false;
+        self.episode_guide_status.clear();
     }
 
     fn search(&mut self) {
@@ -250,7 +285,6 @@ impl App {
         self.anilist_id = show.anilist_id;
         self.mal_id = show.mal_id;
         self.selected_show = Some(show);
-        self.synopsis = false;
         self.episodes.clear();
         self.episode_list.select(None);
         self.transition(Screen::Episodes);
@@ -308,17 +342,22 @@ impl App {
     }
 
     fn load_episode_extras(&mut self) {
-        let Some(mal_id) = self.mal_id else {
+        if self.anilist_id.is_none() && self.mal_id.is_none() {
+            self.episode_guide_loading = false;
+            self.episode_guide_status = "No episode guide ID available".into();
             return;
-        };
+        }
+        if self.episode_guide_loading {
+            return;
+        }
+        self.episode_guide_loading = true;
+        self.episode_guide_status = "Loading episode details…".into();
         let show_id = self.show_id;
-        let tx1 = self.tx.clone();
+        let anilist_id = self.anilist_id;
+        let mal_id = self.mal_id;
+        let tx = self.tx.clone();
         thread::spawn(move || {
-            let _ = tx1.send(Message::EpisodeSummaries(show_id, media::episodes_batch(mal_id)));
-        });
-        let tx2 = self.tx.clone();
-        thread::spawn(move || {
-            let _ = tx2.send(Message::EpisodeThumbnails(show_id, media::episode_thumbnails(mal_id)));
+            let _ = tx.send(Message::EpisodeGuide(show_id, media::episode_guide(anilist_id, mal_id)));
         });
     }
 
@@ -345,49 +384,32 @@ impl App {
                 });
             }
         }
-
-        if self.synopsis {
-            if let Some(mal_id) = self.mal_id {
-                if !self.ep_meta_cache.contains_key(&ep_num) && !self.ep_meta_inflight.contains(&ep_num) {
-                    self.ep_meta_inflight.insert(ep_num);
-                    let show_id = self.show_id;
-                    let tx = self.tx.clone();
-                    let num_str = ep_num.to_string();
-                    thread::spawn(move || {
-                        let _ = tx.send(Message::EpisodeMetadata(show_id, ep_num, media::episode(mal_id, &num_str)));
-                    });
-                }
-            }
-        }
-    }
-
-    pub fn cached_episode_metadata(&self, ep_num: u32) -> Option<&media::EpisodeMetadata> {
-        self.ep_meta_cache.get(&ep_num)
     }
 
     fn load_episode_metadata(&mut self) {
-        let Some(mal_id) = self.mal_id else {
-            self.episode_metadata_status = "Episode details unavailable: no MyAnimeList match".into();
-            return;
-        };
         let Some(episode) = self.playing_episode.and_then(|index| self.episodes.get(index)) else {
             return;
         };
         if let Ok(ep_num) = episode.number.parse::<u32>() {
-            if let Some(cached) = self.ep_meta_cache.get(&ep_num).cloned() {
-                self.episode_metadata = Some(cached);
+            if let Some(summary) = self.episode_summaries.get(&ep_num) {
+                self.episode_metadata = Some(media::EpisodeMetadata {
+                    title: summary.title.clone(),
+                    synopsis: summary.synopsis.clone().unwrap_or_default(),
+                    aired: summary.aired.clone(),
+                    score: summary.score,
+                    runtime: summary.runtime,
+                });
                 self.episode_metadata_status.clear();
                 return;
             }
         }
-        let number = episode.number.clone();
-        let ep_num = number.parse::<u32>().unwrap_or(0);
-        let id = self.playback_id.load(Ordering::SeqCst);
-        self.episode_metadata_status = "Loading episode details…".into();
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            let _ = tx.send(Message::EpisodeMetadata(id, ep_num, media::episode(mal_id, &number)));
-        });
+        if self.episode_guide_loading {
+            self.episode_metadata_status = "Loading episode details…".into();
+        } else if !self.episode_guide_status.is_empty() {
+            self.episode_metadata_status = self.episode_guide_status.clone();
+        } else {
+            self.episode_metadata_status = "No episode synopsis available.".into();
+        }
     }
 
     fn stop_player(&mut self) {
@@ -416,8 +438,7 @@ impl App {
         self.playing_episode = Some(index);
         self.episode_list.select(Some(index));
         self.launching = true;
-        self.synopsis = false;
-        self.episode_metadata_status = "Waiting for episode details…".into();
+        self.load_episode_metadata();
         let id = self.playback_id.load(Ordering::SeqCst);
         let generation = self.playback_id.clone();
         let dub = self.dub;
@@ -492,14 +513,51 @@ impl App {
                         Err(error) => self.fail(error, Retry::Episodes),
                     }
                 }
-                Message::EpisodeSummaries(id, Ok(summaries)) if id == self.show_id => {
-                    for s in summaries {
-                        self.episode_summaries.insert(s.number, s);
+                Message::EpisodeGuide(id, result) if id == self.show_id => {
+                    self.episode_guide_loading = false;
+                    match result {
+                        Ok(summaries) => {
+                            self.episode_guide_status.clear();
+                            for s in summaries {
+                                if let Some(url) = &s.thumbnail {
+                                    self.episode_thumb_urls.entry(s.number).or_insert_with(|| url.clone());
+                                }
+                                self.episode_summaries
+                                    .entry(s.number)
+                                    .and_modify(|existing| {
+                                        if existing.title.is_empty() || existing.title.starts_with("Episode ") {
+                                            existing.title = s.title.clone();
+                                        }
+                                        if existing.synopsis.is_none() {
+                                            existing.synopsis = s.synopsis.clone();
+                                        }
+                                        if existing.aired.is_none() {
+                                            existing.aired = s.aired.clone();
+                                        }
+                                        if existing.score.is_none() {
+                                            existing.score = s.score;
+                                        }
+                                        if existing.runtime.is_none() {
+                                            existing.runtime = s.runtime;
+                                        }
+                                        if existing.thumbnail.is_none() {
+                                            existing.thumbnail = s.thumbnail.clone();
+                                        }
+                                    })
+                                    .or_insert(s);
+                            }
+                            self.ensure_selected_episode_preview();
+                            if self.screen == Screen::Playing {
+                                self.load_episode_metadata();
+                            }
+                        }
+                        Err(err) => {
+                            self.episode_guide_status = format!("{err:#}");
+                            if self.screen == Screen::Playing && self.episode_metadata.is_none() {
+                                self.load_episode_metadata();
+                            }
+                        }
                     }
-                }
-                Message::EpisodeThumbnails(id, Ok(urls)) if id == self.show_id => {
-                    self.episode_thumb_urls = urls;
-                    self.ensure_selected_episode_preview();
                 }
                 Message::EpisodeThumbnailImage(id, ep_num, result) if id == self.show_id => {
                     self.thumb_inflight.remove(&ep_num);
@@ -518,8 +576,11 @@ impl App {
                             self.episode_summaries.entry(ep.number).or_insert_with(|| media::EpisodeSummary {
                                 number: ep.number,
                                 title: ep.title.clone(),
+                                synopsis: None,
                                 aired: None,
                                 score: None,
+                                runtime: None,
+                                thumbnail: ep.thumbnail.clone(),
                                 filler: false,
                                 recap: false,
                             });
@@ -542,6 +603,7 @@ impl App {
                     Ok(img) => {
                         self.poster = Some(self.picker.new_resize_protocol(img.clone()));
                         self.poster_image = Some(img);
+                        self.poster_key = id;
                         self.artwork_status.clear();
                     }
                     Err(error) => {
@@ -551,30 +613,6 @@ impl App {
                         }
                     }
                 },
-                Message::EpisodeMetadata(id, ep_num, result) => {
-                    if self.screen == Screen::Episodes && id == self.show_id {
-                        self.ep_meta_inflight.remove(&ep_num);
-                        if let Ok(meta) = result {
-                            self.ep_meta_cache.insert(ep_num, meta);
-                        }
-                    } else if id == self.playback_id.load(Ordering::SeqCst) {
-                        match result {
-                            Ok(metadata) => {
-                                if ep_num > 0 {
-                                    self.ep_meta_cache.insert(ep_num, metadata.clone());
-                                }
-                                self.episode_metadata = Some(metadata);
-                                self.episode_metadata_status.clear();
-                            }
-                            Err(_error) => {
-                                self.episode_metadata_status = "Episode synopsis unavailable (Jikan unreachable)".into();
-                                if self.error.is_none() {
-                                    self.retry = Some(Retry::EpisodeMetadata);
-                                }
-                            }
-                        }
-                    }
-                }
                 Message::Launched(id, mal_id) if id == self.playback_id.load(Ordering::SeqCst) => {
                     self.launching = false;
                     if let Some(mal_id) = mal_id {
@@ -582,6 +620,9 @@ impl App {
                             self.mal_id = Some(mal_id);
                             if self.metadata.is_none() {
                                 self.load_metadata();
+                            }
+                            if self.episode_summaries.values().all(|s| s.synopsis.is_none()) {
+                                self.load_episode_extras();
                             }
                         }
                     }
@@ -613,7 +654,7 @@ impl App {
             Some(Retry::Search) => self.search(),
             Some(Retry::Episodes) => self.load_episodes(),
             Some(Retry::Metadata) => self.load_metadata(),
-            Some(Retry::EpisodeMetadata) => self.load_episode_metadata(),
+            Some(Retry::EpisodeMetadata) => self.load_episode_extras(),
             Some(Retry::Playback) => {
                 if let Some(index) = self.playing_episode {
                     self.launch(index);
@@ -728,6 +769,68 @@ impl App {
         }
     }
 
+    pub fn mouse(&mut self, mouse: MouseEvent) {
+        let pos = Position::new(mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if self.hits.motion_pill.contains(pos) {
+                    self.motion = !self.motion;
+                    self.effect = Self::entrance(self.screen);
+                    return;
+                }
+                if self.hits.art_pill.contains(pos) {
+                    self.toggle_artwork_protocol();
+                    return;
+                }
+                if self.retry.is_some() && self.hits.retry_pill.contains(pos) {
+                    self.retry();
+                    return;
+                }
+                if self.screen == Screen::Home && self.hits.search_button.contains(pos) {
+                    self.search();
+                    return;
+                }
+                if self.screen == Screen::Episodes && self.hits.dub_pill.contains(pos) {
+                    self.dub = !self.dub;
+                    return;
+                }
+                if self.screen == Screen::Results && self.hits.results_area.contains(pos) {
+                    let row = (mouse.row - self.hits.results_area.y) as usize;
+                    let idx = self.show_list.offset() + row;
+                    if idx < self.shows.len() {
+                        if self.show_list.selected() == Some(idx) {
+                            self.open_show();
+                        } else {
+                            self.show_list.select(Some(idx));
+                        }
+                    }
+                    return;
+                }
+                if self.screen == Screen::Episodes && self.hits.episodes_area.contains(pos) {
+                    let row = (mouse.row - self.hits.episodes_area.y) as usize;
+                    let idx = self.episode_list.offset() + row;
+                    if idx < self.episodes.len() {
+                        if self.episode_list.selected() == Some(idx) {
+                            self.launch(idx);
+                        } else {
+                            self.episode_list.select(Some(idx));
+                            self.ensure_selected_episode_preview();
+                        }
+                    }
+                }
+            }
+            MouseEventKind::ScrollUp => match self.screen {
+                Screen::Results | Screen::Episodes => self.move_selection(-1),
+                _ => {}
+            },
+            MouseEventKind::ScrollDown => match self.screen {
+                Screen::Results | Screen::Episodes => self.move_selection(1),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
     pub fn move_selection(&mut self, delta: isize) {
         let (state, len) = match self.screen {
             Screen::Results => (&mut self.show_list, self.shows.len()),
@@ -757,8 +860,16 @@ impl Drop for TerminalGuard {
     }
 }
 fn restore_terminal() {
+    let _ = io::stdout().write_all(b"\x1b_Ga=d,d=a,q=2\x1b\\");
+    let _ = io::stdout().flush();
     let _ = disable_raw_mode();
-    let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+    let _ = execute!(
+        io::stdout(),
+        EndSynchronizedUpdate,
+        DisableMouseCapture,
+        LeaveAlternateScreen,
+        Show
+    );
 }
 
 fn interactive(motion: bool) -> Result<()> {
@@ -772,7 +883,7 @@ fn interactive(motion: bool) -> Result<()> {
     }));
     enable_raw_mode()?;
     let _guard = TerminalGuard;
-    execute!(io::stdout(), EnterAlternateScreen)?;
+    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
     let picker = if std::env::var_os("ANITUI_HALFBLOCKS").is_some() {
         Picker::halfblocks()
     } else {
@@ -787,9 +898,24 @@ fn interactive(motion: bool) -> Result<()> {
     let mut last_frame = Instant::now();
     loop {
         app.messages();
+        if app.needs_clear {
+            let _ = app.kitty.clear_all(&mut io::stdout());
+            terminal.clear()?;
+            app.needs_clear = false;
+        }
         let elapsed = last_frame.elapsed();
         last_frame = Instant::now();
+        let mut stdout = io::stdout();
+        let _ = execute!(stdout, BeginSynchronizedUpdate);
         terminal.draw(|frame| ui::draw(frame, &mut app, elapsed))?;
+        let font_size = app.picker.font_size();
+        let poster_img = app.poster_image.clone();
+        let thumb_imgs = &app.episode_thumb_images;
+        let _ = app.kitty.flush(&mut stdout, font_size, |slot, key| match slot {
+            kitty::Slot::Poster => poster_img.as_ref(),
+            kitty::Slot::EpisodeThumb => thumb_imgs.get(&(key as u32)),
+        });
+        let _ = execute!(stdout, EndSynchronizedUpdate);
         let poll_ms = if app.motion {
             33
         } else if app.searching || app.loading_episodes || app.launching || app.screen == Screen::Playing {
@@ -798,10 +924,14 @@ fn interactive(motion: bool) -> Result<()> {
             250
         };
         if event::poll(Duration::from_millis(poll_ms))? {
-            if let Event::Key(key) = event::read()? {
-                if app.key(key) {
-                    break;
+            match event::read()? {
+                Event::Key(key) => {
+                    if app.key(key) {
+                        break;
+                    }
                 }
+                Event::Mouse(mouse) => app.mouse(mouse),
+                _ => {}
             }
         }
     }
@@ -1077,41 +1207,51 @@ mod tests {
     }
 
     #[test]
-    fn episode_metadata_is_scoped_to_active_playback() {
+    fn episode_guide_is_scoped_to_active_show_and_synopsis_defaults_on() {
         let mut app = App::new(false, Picker::halfblocks());
-        let old_id = app.playback_id.load(Ordering::SeqCst);
-        app.episode_metadata_status = "Loading".into();
-        app.stop_player();
-        assert!(app.episode_metadata_status.is_empty());
+        assert!(app.synopsis);
+        app.show_id = 4;
         app.tx
-            .send(Message::EpisodeMetadata(
-                old_id,
-                1,
-                Ok(media::EpisodeMetadata {
-                    title: "Old episode".into(),
-                    synopsis: "Old synopsis".into(),
+            .send(Message::EpisodeGuide(
+                3,
+                Ok(vec![media::EpisodeSummary {
+                    number: 1,
+                    title: "Stale episode".into(),
+                    synopsis: Some("Old synopsis".into()),
                     aired: None,
                     score: None,
-                }),
+                    runtime: None,
+                    thumbnail: None,
+                    filler: false,
+                    recap: false,
+                }]),
             ))
             .unwrap();
         app.messages();
-        assert!(app.episode_metadata.is_none());
-        let id = app.playback_id.load(Ordering::SeqCst);
+        assert!(app.episode_summaries.is_empty());
+
         app.tx
-            .send(Message::EpisodeMetadata(
-                id,
-                1,
-                Ok(media::EpisodeMetadata {
+            .send(Message::EpisodeGuide(
+                4,
+                Ok(vec![media::EpisodeSummary {
+                    number: 1,
                     title: "Current episode".into(),
-                    synopsis: "Current synopsis".into(),
+                    synopsis: Some("Current synopsis".into()),
                     aired: Some("2026-01-01".into()),
-                    score: Some(4.8),
-                }),
+                    score: Some(8.5),
+                    runtime: Some(24),
+                    thumbnail: None,
+                    filler: false,
+                    recap: false,
+                }]),
             ))
             .unwrap();
+        app.episodes.push(backend::Episode { number: "1".into() });
+        app.playing_episode = Some(0);
         app.messages();
+        app.load_episode_metadata();
         assert_eq!(app.episode_metadata.as_ref().unwrap().title, "Current episode");
+        assert_eq!(app.episode_metadata.as_ref().unwrap().synopsis, "Current synopsis");
         app.stop_player();
         assert!(app.episode_metadata.is_none());
     }

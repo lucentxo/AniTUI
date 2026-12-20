@@ -1,6 +1,6 @@
 # AniTUI
 
-A quiet, animated Rust terminal interface for the `ani-cli` resolver, with an
+An animated Rust terminal interface for the `ani-cli` resolver, with an
 ASCII gradient home page, drifting background particles, anime search, show and
 episode previews with cover artwork and episode thumbnails, and a live IINA
 Now Playing companion screen. This fork retains `ani-cli`'s GPL-3.0 license and
@@ -40,13 +40,13 @@ an upstream resolver update or `curl-impersonate`.
 
 | Screen | Keys |
 | --- | --- |
-| Search | Type a title, `Enter` to search, `Ctrl-U` to clear |
-| Results / Episodes | Arrows or `j`/`k` to select, `Enter` to open |
-| Episodes | `d` switches `SUB`/`DUB` |
+| Search | Type a title, `Enter` or click **Search** to search, `Ctrl-U` to clear |
+| Results / Episodes | Arrows, `j`/`k`, scroll, or click to select; `Enter` or click again to open |
+| Episodes | `d` or click **SUB/DUB** switches audio track |
 | Now Playing | `Space` pauses, `Left`/`Right` seeks 10 seconds, `n`/`p` changes episode |
-| Details | `s` reveals/hides synopses, `r` retries failed requests |
+| Details | `s` toggles spoiler mode (synopses shown by default), `r` retries failed requests |
 | Navigation | `Esc` goes back, `/` returns to search, `q` quits outside search |
-| Anywhere | `Ctrl-C` quits, `F2` toggles motion & transitions, `F3` cycles artwork protocol |
+| Anywhere | `Ctrl-C` quits, `F2` / click toggles motion, `F3` / click cycles artwork protocol |
 
 Use `anitui --no-motion` or set `REDUCE_MOTION=1` to disable animation.
 Ghostty, Kitty, and iTerm2 support real artwork through terminal graphics.
@@ -56,10 +56,10 @@ Other terminals fall back to colored Unicode half-blocks; force that mode with
 ### Metadata and playback
 
 Public [AniList](https://anilist.co/) metadata, cover artwork, and episode
-titles/thumbnails require no API key, with optional [Jikan](https://jikan.moe/)
-enrichment for air dates, episode scores, and synopses. Metadata failures never
-prevent stream playback. Synopses are hidden initially to avoid spoilers (`s`
-toggles them).
+titles/thumbnails require no API key, paired with [AniZip](https://api.ani.zip/)
+(and [Kitsu](https://kitsu.io/) fallback) for episode synopses, air dates,
+ratings, and runtimes. Metadata failures never prevent stream playback.
+Synopses are shown by default; press `s` to toggle spoiler mode.
 
 AniTUI launches its own IINA process with a private local mpv IPC socket.
 Progress, duration, and pause state come from IINA, not elapsed-time estimates.

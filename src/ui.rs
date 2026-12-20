@@ -36,6 +36,8 @@ const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧
 const BARS: &[&str] = &["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App, elapsed: Duration) {
+    app.hits = Default::default();
+    app.kitty.begin_frame();
     let area = frame.area();
     frame.render_widget(Block::default().style(Style::default().bg(BG).fg(TEXT)), area);
     if area.width < 20 || area.height < 8 {
@@ -162,11 +164,11 @@ fn particles(frame: &mut Frame<'_>, app: &App, area: Rect) {
     }
 }
 
-fn home(frame: &mut Frame<'_>, app: &App, area: Rect) {
+fn home(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let show_ascii = area.width >= 48 && area.height >= 14;
     let logo_h = if show_ascii { ASCII_LOGO.len() as u16 } else { 1 };
     let total_h = logo_h + 7;
-    let width = area.width.min(72);
+    let width = area.width.min(78);
     let center = Rect::new(
         area.x + (area.width - width) / 2,
         area.y + area.height.saturating_sub(total_h) / 2,
@@ -225,13 +227,21 @@ fn home(frame: &mut Frame<'_>, app: &App, area: Rect) {
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled("✦ ", Style::default().fg(ROSE)),
-            Span::styled("quiet anime terminal companion for ", Style::default().fg(MUTED)),
+            Span::styled("anime terminal companion for ", Style::default().fg(MUTED)),
             Span::styled("IINA", Style::default().fg(CYAN).add_modifier(Modifier::BOLD)),
             Span::styled(" ✦", Style::default().fg(ROSE)),
         ]))
         .alignment(Alignment::Center),
         rows[2],
     );
+
+    let show_btn = rows[4].width >= 32;
+    let search_cols = Layout::horizontal(if show_btn {
+        vec![Constraint::Min(1), Constraint::Length(1), Constraint::Length(12)]
+    } else {
+        vec![Constraint::Percentage(100)]
+    })
+    .split(rows[4]);
 
     let border_color = if app.motion {
         let pulse = (app.started.elapsed().as_secs_f32() * 2.2).sin() * 0.5 + 0.5;
@@ -245,9 +255,9 @@ fn home(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .border_style(Style::default().fg(border_color))
         .title(Span::styled(" Search Anime ", Style::default().fg(LAVENDER).add_modifier(Modifier::BOLD)))
         .style(Style::default().bg(PANEL));
-    let inner = border.inner(rows[4]);
-    frame.render_widget(Clear, rows[4]);
-    frame.render_widget(border, rows[4]);
+    let inner = border.inner(search_cols[0]);
+    frame.render_widget(Clear, search_cols[0]);
+    frame.render_widget(border, search_cols[0]);
 
     let prompt = " › ";
     let prompt_w = prompt.width() as u16;
@@ -280,8 +290,28 @@ fn home(frame: &mut Frame<'_>, app: &App, area: Rect) {
         frame.set_cursor_position((cursor_x, inner.y));
     }
 
+    if show_btn {
+        let ready = !app.query.trim().is_empty();
+        let btn_rect = search_cols[2];
+        app.hits.search_button = btn_rect;
+        let btn_border = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(if ready { ROSE } else { EDGE }))
+            .style(Style::default().bg(if ready { HIGHLIGHT } else { PANEL }));
+        let btn_inner = btn_border.inner(btn_rect);
+        frame.render_widget(Clear, btn_rect);
+        frame.render_widget(btn_border, btn_rect);
+        frame.render_widget(
+            Paragraph::new("▸ Search")
+                .alignment(Alignment::Center)
+                .style(Style::default().fg(if ready { ROSE } else { MUTED }).add_modifier(Modifier::BOLD)),
+            btn_inner,
+        );
+    }
+
     frame.render_widget(
-        Paragraph::new("Enter search   ·   Ctrl-U clear   ·   F2 motion   ·   Esc quit")
+        Paragraph::new("Enter / click Search   ·   Ctrl-U clear   ·   Esc quit")
             .alignment(Alignment::Center)
             .style(Style::default().fg(MUTED)),
         rows[5],
@@ -311,6 +341,7 @@ fn results(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let inner = panel.inner(rows[1]);
     frame.render_widget(Clear, rows[1]);
     frame.render_widget(panel, rows[1]);
+    app.hits.results_area = inner;
 
     if app.shows.is_empty() {
         let text = if app.searching {
@@ -357,6 +388,8 @@ fn episodes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         .as_ref()
         .map(|show| show.title.as_str())
         .unwrap_or("");
+    let dub_x = rows[0].x + title.width() as u16 + 2;
+    app.hits.dub_pill = Rect::new(dub_x, rows[0].y, 5, 1);
     let meta_pills = build_show_pills(app);
     let mode_badge = if app.dub {
         Span::styled(" DUB ", Style::default().bg(GOLD).fg(BG).add_modifier(Modifier::BOLD))
@@ -399,6 +432,7 @@ fn episodes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let ep_inner = ep_block.inner(columns[0]);
     frame.render_widget(Clear, columns[0]);
     frame.render_widget(ep_block, columns[0]);
+    app.hits.episodes_area = ep_inner;
 
     if app.loading_episodes {
         frame.render_widget(
@@ -507,7 +541,9 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     .split(show_inner);
 
     if has_poster {
-        if let Some(poster) = app.poster.as_mut() {
+        if app.picker.protocol_type() == ratatui_image::picker::ProtocolType::Kitty && app.poster_image.is_some() {
+            app.kitty.request(crate::kitty::Slot::Poster, app.poster_key, show_cols[0]);
+        } else if let Some(poster) = app.poster.as_mut() {
             frame.render_stateful_widget(StatefulImage::default(), show_cols[0], poster);
         } else {
             frame.render_widget(
@@ -567,7 +603,13 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     .split(ep_inner);
 
     if has_thumb {
-        if let Some(proto) = ep_num.and_then(|n| app.episode_thumbs.get_mut(&n)) {
+        if app.picker.protocol_type() == ratatui_image::picker::ProtocolType::Kitty
+            && ep_num.is_some_and(|n| app.episode_thumb_images.contains_key(&n))
+        {
+            if let Some(n) = ep_num {
+                app.kitty.request(crate::kitty::Slot::EpisodeThumb, u64::from(n), ep_cols[0]);
+            }
+        } else if let Some(proto) = ep_num.and_then(|n| app.episode_thumbs.get_mut(&n)) {
             frame.render_stateful_widget(StatefulImage::default(), ep_cols[0], proto);
         } else {
             frame.render_widget(
@@ -599,6 +641,12 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         }
         meta_spans.push(Span::styled(format!("★ {score:.2}"), Style::default().fg(GOLD)));
     }
+    if let Some(runtime) = summary.and_then(|s| s.runtime) {
+        if !meta_spans.is_empty() {
+            meta_spans.push(Span::styled("  ·  ", Style::default().fg(MUTED)));
+        }
+        meta_spans.push(Span::styled(format!("{runtime} min"), Style::default().fg(MUTED)));
+    }
     if summary.is_some_and(|s| s.filler) {
         meta_spans.push(Span::styled("  [Filler]", Style::default().fg(GOLD)));
     } else if summary.is_some_and(|s| s.recap) {
@@ -609,13 +657,21 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     }
     lines.push(Line::raw(""));
     if app.synopsis {
-        let ep_syn = ep_num
-            .and_then(|n| app.cached_episode_metadata(n))
-            .map(|m| if m.synopsis.is_empty() { "No episode synopsis available." } else { m.synopsis.as_str() })
-            .unwrap_or("Loading episode synopsis…");
+        let ep_syn = summary
+            .and_then(|s| s.synopsis.as_deref())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if app.episode_guide_loading {
+                    "Loading episode synopsis…"
+                } else if !app.episode_guide_status.is_empty() {
+                    app.episode_guide_status.as_str()
+                } else {
+                    "No episode synopsis available."
+                }
+            });
         lines.push(Line::styled(ep_syn, Style::default().fg(TEXT)));
     } else {
-        lines.push(Line::styled("Press Enter to play in IINA · s for synopsis", Style::default().fg(MUTED)));
+        lines.push(Line::styled("Spoiler mode on · press s to reveal synopsis", Style::default().fg(MUTED)));
     }
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), info_area);
@@ -639,7 +695,9 @@ fn playing(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         let art_inner = art_block.inner(columns[0]);
         frame.render_widget(Clear, columns[0]);
         frame.render_widget(art_block, columns[0]);
-        if let Some(poster) = app.poster.as_mut() {
+        if app.picker.protocol_type() == ratatui_image::picker::ProtocolType::Kitty && app.poster_image.is_some() {
+            app.kitty.request(crate::kitty::Slot::Poster, app.poster_key, art_inner);
+        } else if let Some(poster) = app.poster.as_mut() {
             frame.render_stateful_widget(StatefulImage::default(), art_inner, poster);
         } else {
             frame.render_widget(
@@ -822,7 +880,7 @@ fn synopsis(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 .filter(|synopsis| !synopsis.is_empty())
                 .unwrap_or("No episode synopsis available.")
         };
-        format!("Episode synopsis (Jikan)\n{episode}\n\nShow synopsis (AniList)\n{show}")
+        format!("Episode synopsis\n{episode}\n\nShow synopsis (AniList)\n{show}")
     } else {
         format!("Show synopsis (AniList)\n{show}")
     };
@@ -834,12 +892,12 @@ fn synopsis(frame: &mut Frame<'_>, app: &App, area: Rect) {
     );
 }
 
-fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
+fn footer(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let keys = match app.screen {
         Screen::Home => "Enter search   Esc quit",
-        Screen::Results => "↑↓ choose   Enter episodes   / search   Esc back   q quit",
-        Screen::Episodes => "↑↓ choose   Enter play   d sub/dub   s synopsis   Esc back",
-        Screen::Playing => "Esc stop / back   s synopsis   / search   q quit",
+        Screen::Results => "↑↓ / click choose   Enter episodes   / search   Esc back   q quit",
+        Screen::Episodes => "↑↓ / click choose   Enter play   d sub/dub   s spoiler   Esc back",
+        Screen::Playing => "Esc stop / back   s spoiler   / search   q quit",
     };
     let art_mode = match app.picker.protocol_type() {
         ratatui_image::picker::ProtocolType::Kitty => "kitty",
@@ -847,16 +905,41 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ratatui_image::picker::ProtocolType::Sixel => "sixel",
         ratatui_image::picker::ProtocolType::Halfblocks => "halfblocks",
     };
-    let status = format!(
-        "F2 motion {}   F3 art: {}{}",
-        if app.motion { "on" } else { "off" },
-        art_mode,
-        if app.retry.is_some() { "   r retry" } else { "" }
-    );
+    let motion_label = format!("F2 motion {}", if app.motion { "on" } else { "off" });
+    let art_label = format!("F3 art: {art_mode}");
+    let retry_label = "r retry";
+
+    if area.height >= 2 {
+        let y = area.y + 1;
+        let mut x = area.x;
+        let mw = (motion_label.width() as u16).min(area.right().saturating_sub(x));
+        app.hits.motion_pill = Rect::new(x, y, mw, 1);
+        x += mw + 3;
+        let aw = (art_label.width() as u16).min(area.right().saturating_sub(x));
+        app.hits.art_pill = Rect::new(x, y, aw, 1);
+        x += aw + 3;
+        if app.retry.is_some() {
+            let rw = (retry_label.width() as u16).min(area.right().saturating_sub(x));
+            app.hits.retry_pill = Rect::new(x, y, rw, 1);
+        }
+    }
+
+    let mut status_spans = vec![
+        Span::styled(
+            motion_label,
+            Style::default().fg(if app.motion { CYAN } else { MUTED }),
+        ),
+        Span::styled("   ", Style::default().fg(MUTED)),
+        Span::styled(art_label, Style::default().fg(LAVENDER)),
+    ];
+    if app.retry.is_some() {
+        status_spans.push(Span::styled("   ", Style::default().fg(MUTED)));
+        status_spans.push(Span::styled(retry_label, Style::default().fg(ROSE)));
+    }
     frame.render_widget(
         Paragraph::new(vec![
             Line::styled(keys, Style::default().fg(MUTED)),
-            Line::styled(status, Style::default().fg(MUTED)),
+            Line::from(status_spans),
         ]),
         area,
     );
@@ -914,6 +997,7 @@ mod tests {
             synopsis: "Episode secret".into(),
             aired: Some("2020-04-12".into()),
             score: Some(4.5),
+            runtime: Some(24),
         });
         for revealed in [false, true] {
             app.synopsis = revealed;
@@ -922,7 +1006,7 @@ mod tests {
             for label in [
                 "Test episode",
                 "Air date: 2020-04-12",
-                "Episode synopsis (Jikan)",
+                "Episode synopsis",
                 "Show synopsis (AniList)",
             ] {
                 assert!(text.contains(label), "Missing {label}");
@@ -949,5 +1033,48 @@ mod tests {
         let text: String = terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
         assert!(text.contains("Enlarge to 20 × 8"));
         assert!(!text.contains("Search Anime"));
+    }
+
+    #[test]
+    fn clickable_search_and_footer_pills_trigger_actions() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        use ratatui_image::picker::ProtocolType;
+
+        let mut terminal = Terminal::new(TestBackend::new(110, 34)).unwrap();
+        let mut app = App::new(false, Picker::halfblocks());
+        app.query = "frieren".into();
+        terminal.draw(|frame| draw(frame, &mut app, Duration::ZERO)).unwrap();
+
+        let m = app.hits.motion_pill;
+        let a = app.hits.art_pill;
+        let s = app.hits.search_button;
+        assert!(m.width > 0 && a.width > 0 && s.width > 0);
+
+        app.mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: m.x,
+            row: m.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(app.motion);
+
+        let before_art = app.picker.protocol_type();
+        app.mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: a.x,
+            row: a.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_ne!(app.picker.protocol_type(), before_art);
+        assert_eq!(app.picker.protocol_type(), ProtocolType::Kitty);
+
+        app.mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: s.x + 1,
+            row: s.y + 1,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(app.screen == Screen::Results);
+        assert!(app.searching);
     }
 }

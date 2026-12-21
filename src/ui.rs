@@ -298,7 +298,7 @@ fn home(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(if ready { ROSE } else { EDGE }))
-            .style(Style::default().bg(if ready { HIGHLIGHT } else { BG }));
+            .style(Style::default().bg(BG));
         let btn_inner = btn_border.inner(btn_rect);
         frame.render_widget(Clear, btn_rect);
         frame.render_widget(btn_border, btn_rect);

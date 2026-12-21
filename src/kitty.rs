@@ -54,6 +54,11 @@ impl DirectKitty {
         }
     }
 
+    #[cfg(test)]
+    pub fn pending_requests(&self) -> &[Request] {
+        &self.pending
+    }
+
     /// Deletes placements and frees image data for every slot.
     pub fn clear_all(&mut self, out: &mut impl Write) -> IoResult<()> {
         if !self.uploaded.is_empty() {

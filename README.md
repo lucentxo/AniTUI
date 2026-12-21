@@ -1,9 +1,10 @@
 # AniTUI
 
-An animated Rust terminal anime browser with an ASCII gradient home page,
-drifting background particles, anime search, show and episode previews with
-cover artwork and episode thumbnails, and a live IINA Now Playing companion
-screen. Licensed under GPL-3.0-or-later.
+A Rust TUI anime client built with `ratatui` and `tachyonfx`, featuring a
+native Miruro scraper, direct Kitty graphics artwork (`a=T,f=100,C=1`) with
+half-block fallback, AniList/AniZip metadata enrichment (Kitsu fallback), and
+real-time IINA playback telemetry over a private `mpv` IPC Unix socket.
+Licensed under GPL-3.0-or-later.
 
 ## Showcase
 

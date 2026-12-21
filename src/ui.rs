@@ -1112,4 +1112,214 @@ mod tests {
         assert!(app.screen == Screen::Results);
         assert!(app.searching);
     }
+
+    #[test]
+    #[ignore]
+    fn dump_screenshots() {
+        use serde_json::{json, Value};
+
+        fn color_rgb(c: Color, default: (u8, u8, u8)) -> [u8; 3] {
+            match c {
+                Color::Rgb(r, g, b) => [r, g, b],
+                _ => [default.0, default.1, default.2],
+            }
+        }
+
+        fn serialize_buffer(buf: &ratatui::buffer::Buffer, name: &str, images: Vec<Value>) -> Value {
+            let mut rows = Vec::with_capacity(buf.area.height as usize);
+            for y in 0..buf.area.height {
+                let mut row = Vec::with_capacity(buf.area.width as usize);
+                for x in 0..buf.area.width {
+                    let cell = &buf[(x, y)];
+                    row.push(json!({
+                        "s": cell.symbol(),
+                        "fg": color_rgb(cell.fg, (240, 238, 248)),
+                        "bg": color_rgb(cell.bg, (24, 22, 38)),
+                        "b": cell.modifier.contains(Modifier::BOLD),
+                    }));
+                }
+                rows.push(Value::Array(row));
+            }
+            json!({
+                "name": name,
+                "width": buf.area.width,
+                "height": buf.area.height,
+                "rows": rows,
+                "images": images,
+            })
+        }
+
+        let scratch = "/Users/lucent/.gemini/antigravity/brain/75b500d0-40c2-4a47-bb98-87436ab60321/scratch";
+        let cover_path = format!("{scratch}/cover.png");
+        let thumb_path = format!("{scratch}/ep1.png");
+
+        let mut kitty_picker = Picker::halfblocks();
+        kitty_picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+
+        let meta = crate::media::lookup(Some(154587), Some(52991), "Frieren: Beyond Journey's End").unwrap();
+        let cover_art = meta.cover_url.as_deref().and_then(|u| crate::media::cover(u).ok());
+        if let Some(art) = &cover_art {
+            art.image.save(&cover_path).unwrap();
+        }
+        let guide = crate::media::episode_guide(Some(154587), Some(52991)).unwrap_or_default();
+        let ep1_thumb_url = guide
+            .iter()
+            .find(|e| e.number == 1)
+            .and_then(|e| e.thumbnail.as_deref())
+            .or_else(|| {
+                meta.streaming_episodes
+                    .iter()
+                    .find(|e| e.number == 1)
+                    .and_then(|e| e.thumbnail.as_deref())
+            });
+        let ep1_art = ep1_thumb_url.and_then(|u| crate::media::cover(u).ok());
+        if let Some(art) = &ep1_art {
+            art.image.save(&thumb_path).unwrap();
+        }
+
+        let mut frames = Vec::new();
+
+        // 1. Home
+        {
+            let mut terminal = Terminal::new(TestBackend::new(112, 34)).unwrap();
+            let mut app = App::new(true, kitty_picker.clone());
+            app.effect = tachyonfx::fx::sleep(0);
+            app.query = "frieren".into();
+            terminal.draw(|frame| draw(frame, &mut app, Duration::from_millis(16))).unwrap();
+            frames.push(serialize_buffer(terminal.backend().buffer(), "preview-home", vec![]));
+        }
+
+        // 2. Results
+        {
+            let mut terminal = Terminal::new(TestBackend::new(112, 34)).unwrap();
+            let mut app = App::new(true, kitty_picker.clone());
+            app.effect = tachyonfx::fx::sleep(0);
+            app.screen = Screen::Results;
+            app.query = "frieren".into();
+            app.shows = vec![
+                crate::miruro::Show { id: "154587:frieren-beyond-journeys-end:52991".into(), title: "Frieren: Beyond Journey's End".into(), anilist_id: Some(154587), mal_id: Some(52991) },
+                crate::miruro::Show { id: "182255:frieren-season-2:59978".into(), title: "Frieren: Beyond Journey's End Season 2".into(), anilist_id: Some(182255), mal_id: Some(59978) },
+                crate::miruro::Show { id: "170068:frieren-mini-anime:56805".into(), title: "Frieren: Beyond Journey's End Mini Anime".into(), anilist_id: Some(170068), mal_id: Some(56805) },
+            ];
+            app.show_list.select(Some(0));
+            terminal.draw(|frame| draw(frame, &mut app, Duration::from_millis(16))).unwrap();
+            frames.push(serialize_buffer(terminal.backend().buffer(), "preview-results", vec![]));
+        }
+
+        // 3. Episodes + Preview
+        {
+            let mut terminal = Terminal::new(TestBackend::new(124, 38)).unwrap();
+            let mut app = App::new(true, kitty_picker.clone());
+            app.effect = tachyonfx::fx::sleep(0);
+            app.screen = Screen::Episodes;
+            app.selected_show = Some(crate::miruro::Show {
+                id: "154587:frieren-beyond-journeys-end:52991".into(),
+                title: "Frieren: Beyond Journey's End".into(),
+                anilist_id: Some(154587),
+                mal_id: Some(52991),
+            });
+            app.anilist_id = Some(154587);
+            app.mal_id = Some(52991);
+            for s in &guide {
+                app.episode_summaries.insert(s.number, s.clone());
+            }
+            for se in &meta.streaming_episodes {
+                app.episode_summaries.entry(se.number).or_insert_with(|| crate::media::EpisodeSummary {
+                    number: se.number,
+                    title: se.title.clone(),
+                    synopsis: None,
+                    aired: None,
+                    score: None,
+                    runtime: None,
+                    thumbnail: se.thumbnail.clone(),
+                    filler: false,
+                    recap: false,
+                });
+            }
+            app.metadata = Some(meta.clone());
+            app.episodes = (1..=28).map(|n| crate::miruro::Episode { number: n.to_string() }).collect();
+            app.poster_key = 1;
+            app.episode_list.select(Some(0));
+            app.poster_art = cover_art.as_ref().map(|a| crate::media::Art {
+                image: a.image.clone(),
+                png_base64: a.png_base64.clone(),
+            });
+            if let Some(a) = ep1_art.as_ref() {
+                app.episode_thumb_art.insert(1, crate::media::Art {
+                    image: a.image.clone(),
+                    png_base64: a.png_base64.clone(),
+                });
+            }
+            terminal.draw(|frame| draw(frame, &mut app, Duration::from_millis(16))).unwrap();
+            let mut imgs = Vec::new();
+            for req in app.kitty.pending_requests() {
+                let path = match req.slot {
+                    crate::kitty::Slot::Poster if cover_art.is_some() => &cover_path,
+                    crate::kitty::Slot::EpisodeThumb if ep1_art.is_some() => &thumb_path,
+                    _ => continue,
+                };
+                imgs.push(json!({
+                    "path": path,
+                    "x": req.area.x,
+                    "y": req.area.y,
+                    "width": req.area.width,
+                    "height": req.area.height,
+                }));
+            }
+            frames.push(serialize_buffer(terminal.backend().buffer(), "preview-episodes", imgs));
+        }
+
+        // 4. Playing in IINA
+        {
+            let mut terminal = Terminal::new(TestBackend::new(124, 36)).unwrap();
+            let mut app = App::new(true, kitty_picker);
+            app.effect = tachyonfx::fx::sleep(0);
+            app.screen = Screen::Playing;
+            app.selected_show = Some(crate::miruro::Show {
+                id: "154587:frieren-beyond-journeys-end:52991".into(),
+                title: "Frieren: Beyond Journey's End".into(),
+                anilist_id: Some(154587),
+                mal_id: Some(52991),
+            });
+            app.metadata = Some(meta);
+            app.episodes = (1..=28).map(|n| crate::miruro::Episode { number: n.to_string() }).collect();
+            app.playing_episode = Some(0);
+            let ep1_meta = guide.iter().find(|e| e.number == 1).map(|s| crate::media::EpisodeMetadata {
+                title: s.title.clone(),
+                synopsis: s.synopsis.clone().unwrap_or_default(),
+                aired: s.aired.clone(),
+                score: s.score,
+                runtime: s.runtime,
+            });
+            app.episode_metadata = ep1_meta;
+            app.poster_key = 1;
+            app.poster_art = cover_art.as_ref().map(|a| crate::media::Art {
+                image: a.image.clone(),
+                png_base64: a.png_base64.clone(),
+            });
+            app.playback = Some(crate::player::Playback {
+                position: 862.0,
+                duration: 1450.0,
+                paused: false,
+                connected: true,
+                ended: false,
+            });
+            terminal.draw(|frame| draw(frame, &mut app, Duration::from_millis(16))).unwrap();
+            let mut imgs = Vec::new();
+            for req in app.kitty.pending_requests() {
+                if matches!(req.slot, crate::kitty::Slot::Poster) && cover_art.is_some() {
+                    imgs.push(json!({
+                        "path": cover_path,
+                        "x": req.area.x,
+                        "y": req.area.y,
+                        "width": req.area.width,
+                        "height": req.area.height,
+                    }));
+                }
+            }
+            frames.push(serialize_buffer(terminal.backend().buffer(), "preview-playing", imgs));
+        }
+
+        std::fs::write(format!("{scratch}/frames.json"), serde_json::to_string(&frames).unwrap()).unwrap();
+    }
 }

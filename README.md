@@ -43,9 +43,9 @@ xattr -d com.apple.quarantine anitui  # allow the unnotarized binary to run
 sudo mkdir -p /usr/local/bin && sudo mv anitui /usr/local/bin/
 ```
 
-### It is not notarized by Apple, which does not matter for Homebrew
-### installs: macOS only blocks unsigned programs that were downloaded through a
-### browser.
+It is not notarized by Apple, which does not matter for Homebrew
+installs: macOS only blocks unsigned programs that were downloaded through a
+browser.
 
 ### From source
 

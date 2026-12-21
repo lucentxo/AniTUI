@@ -5,7 +5,9 @@ Rebranding soon find me a name :)
 A Rust TUI anime client featuring a native Miruro scraper, 
 direct Kitty graphics artwork with half-block fallback, 
 AniList/AniZip metadata (Kitsu fallback), and real-time IINA 
-playback telemetry over a private `mpv` IPC Unix socket.
+playback telemetry.
+
+## REQUIRES IINA (https://iina.io/)
 
 Licensed under GPL-3.0-or-later.
 

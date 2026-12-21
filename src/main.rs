@@ -27,6 +27,7 @@ use ratatui::{
 use ratatui_image::{
     picker::{cap_parser::QueryStdioOptions, Picker, ProtocolType},
     protocol::StatefulProtocol,
+    FontSize,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -924,6 +925,17 @@ fn restore_terminal() {
     );
 }
 
+/// Cell size in pixels from the terminal's current window size. The startup query can be
+/// stale, e.g. a tab opened in the background answers before it is laid out.
+fn cell_size(fallback: FontSize) -> FontSize {
+    match crossterm::terminal::window_size() {
+        Ok(size) if size.width > 0 && size.height > 0 && size.columns > 0 && size.rows > 0 => {
+            FontSize::new(size.width / size.columns, size.height / size.rows)
+        }
+        _ => fallback,
+    }
+}
+
 /// Asks the terminal which image protocol and cell size it supports.
 fn query_picker() -> Picker {
     const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1010,7 +1022,7 @@ fn interactive(motion: bool) -> Result<()> {
         terminal.draw(|frame| ui::draw(frame, &mut app, elapsed))?;
         let App { kitty, poster_art, episode_thumb_art, picker, .. } = &mut app;
         let (poster_art, episode_thumb_art) = (&*poster_art, &*episode_thumb_art);
-        let _ = kitty.flush(&mut stdout, picker.font_size(), |slot, key| match slot {
+        let _ = kitty.flush(&mut stdout, cell_size(picker.font_size()), |slot, key| match slot {
             kitty::Slot::Poster => poster_art.as_ref(),
             // Low 32 bits are the episode number; high bits only disambiguate shows.
             kitty::Slot::EpisodeThumb => episode_thumb_art.get(&(key as u32)),

@@ -42,5 +42,5 @@ Contacting the maintainer
 </h2>
 <br>
 
-Begin by making a GitHub issue or sending an email to jamathonbills@gmail.com
+Begin by making a GitHub issue or sending an email to nyaaminal@proton.me
 </div>

@@ -10,6 +10,7 @@ playback telemetry.
 Licensed under GPL-3.0-or-later.
 
 ## REQUIRES IINA (https://iina.io/)
+mpv and VLC fallback coming soon.
 
 ## Showcase
 

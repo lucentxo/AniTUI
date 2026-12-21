@@ -102,19 +102,3 @@ anitui --smoke frieren
 anitui --resolve SHOW_ID EPISODE
 anitui --smoke-player /absolute/path/to/local-media.mp4
 ```
-
-### Releasing
-
-Bump `version` in `Cargo.toml`, commit, then push a matching tag:
-
-```sh
-git tag v0.1.1 && git push origin v0.1.1
-```
-
-The release workflow builds the universal binary and publishes it with its
-SHA-256. Point the formula in
-[lucentxo/homebrew-anitui](https://github.com/lucentxo/homebrew-anitui) at the
-new version and checksum.
-
-The inherited `ani-cli -U` self-updater is disabled because it would overwrite
-fork changes with upstream code.

@@ -1,10 +1,10 @@
 [package]
-name = "anitui"
+name = "nyaaminal"
 version = "0.2.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "An animated anime terminal companion for IINA"
-repository = "https://github.com/lucentxo/AniTUI"
+repository = "https://github.com/lucentxo/Nyaaminal"
 
 [dependencies]
 anyhow = "1"

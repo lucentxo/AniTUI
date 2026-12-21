@@ -25,15 +25,15 @@ jobs:
           cargo build --locked --release --target x86_64-apple-darwin
           # Tests reuse the host slice's release dependencies instead of a third full build.
           cargo test --locked --release --target "$(rustc -vV | sed -n 's/^host: //p')"
-          lipo -create -output anitui \
-            target/aarch64-apple-darwin/release/anitui \
-            target/x86_64-apple-darwin/release/anitui
-          lipo -info anitui
+          lipo -create -output nyaaminal \
+            target/aarch64-apple-darwin/release/nyaaminal \
+            target/x86_64-apple-darwin/release/nyaaminal
+          lipo -info nyaaminal
           # ustar has no sparse-file encoding, so GNU tar unpacks the binary intact too.
-          COPYFILE_DISABLE=1 tar --format ustar -czf anitui-macos-universal.tar.gz anitui LICENSE README.md
-          tar -tzf anitui-macos-universal.tar.gz
-          shasum -a 256 anitui-macos-universal.tar.gz | tee anitui-macos-universal.tar.gz.sha256
+          COPYFILE_DISABLE=1 tar --format ustar -czf nyaaminal-macos-universal.tar.gz nyaaminal LICENSE README.md
+          tar -tzf nyaaminal-macos-universal.tar.gz
+          shasum -a 256 nyaaminal-macos-universal.tar.gz | tee nyaaminal-macos-universal.tar.gz.sha256
       - name: Publish release
-        run: gh release create "$GITHUB_REF_NAME" anitui-macos-universal.tar.gz anitui-macos-universal.tar.gz.sha256 --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" nyaaminal-macos-universal.tar.gz nyaaminal-macos-universal.tar.gz.sha256 --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

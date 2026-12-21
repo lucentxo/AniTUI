@@ -23,14 +23,28 @@ const MINT: Color = Color::Rgb(158, 206, 106);
 pub const MUTED: Color = Color::Rgb(132, 127, 165);
 const EDGE: Color = Color::Rgb(56, 50, 82);
 
-const ASCII_LOGO: &[&str] = &[
-    " █████╗ ███╗   ██╗██╗████████╗██╗   ██╗██╗",
-    "██╔══██╗████╗  ██║██║╚══██╔══╝██║   ██║██║",
-    "███████║██╔██╗ ██║██║   ██║   ██║   ██║██║",
-    "██╔══██║██║╚██╗██║██║   ██║   ██║   ██║██║",
-    "██║  ██║██║ ╚████║██║   ██║   ╚██████╔╝██║",
-    "╚═╝  ╚═╝╚═╝  ╚═══╝╚═╝   ╚═╝    ╚═════╝ ╚═╝",
+/// Wordmark with cat ears on the "AA" and a tail curling off the L; rows share one width.
+const LOGO: &[&str] = &[
+    "                     ▗▖       ▗▖                                                       ",
+    "                    ▟██▙     ▟██▙                                                      ",
+    "███╗   ██╗██╗   ██╗ █████╗  █████╗ ███╗   ███╗██╗███╗   ██╗ █████╗ ██╗            ▄█▀█▄",
+    "████╗  ██║╚██╗ ██╔╝██╔══██╗██╔══██╗████╗ ████║██║████╗  ██║██╔══██╗██║              ▄█▀",
+    "██╔██╗ ██║ ╚████╔╝ ███████║███████║██╔████╔██║██║██╔██╗ ██║███████║██║            ▄█▀  ",
+    "██║╚██╗██║  ╚██╔╝  ██╔══██║██╔══██║██║╚██╔╝██║██║██║╚██╗██║██╔══██║██║        ▄▄█▀▀    ",
+    "██║ ╚████║   ██║   ██║  ██║██║  ██║██║ ╚═╝ ██║██║██║ ╚████║██║  ██║███████████▀        ",
+    "╚═╝  ╚═══╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝     ╚═╝╚═╝╚═╝  ╚═══╝╚═╝  ╚═╝╚══════╝            ",
 ];
+
+/// Narrow-window wordmark with a paw print; rows share one width.
+const LOGO_COMPACT: &[&str] = &[
+    "╔╗╔╦ ╦╔═╗╔═╗╔╦╗╦╔╗╔╔═╗╦     ▄█   █▄ ",
+    "║║║╚╦╝╠═╣╠═╣║║║║║║║╠═╣║    █ ▄▄█▄▄ █",
+    "╝╚╝ ╩ ╩ ╩╩ ╩╩ ╩╩╝╚╝╩ ╩╩═╝   ▀█████▀ ",
+];
+
+fn logo_width(logo: &[&str]) -> u16 {
+    logo[0].width() as u16
+}
 
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const BARS: &[&str] = &["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -42,7 +56,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, elapsed: Duration) {
     frame.render_widget(Block::default().style(Style::default().bg(BG).fg(TEXT)), area);
     if area.width < 20 || area.height < 8 {
         frame.render_widget(
-            Paragraph::new("AniTUI\nEnlarge to 20 × 8\nCtrl-C to quit").style(Style::default().fg(LAVENDER)),
+            Paragraph::new("Nyaaminal\nEnlarge to 20 × 8\nCtrl-C to quit").style(Style::default().fg(LAVENDER)),
             area,
         );
         return;
@@ -123,7 +137,7 @@ fn header(frame: &mut Frame<'_>, app: &App, area: Rect) {
     };
     let mut spans = vec![
         Span::styled("✦ ", Style::default().fg(ROSE)),
-        Span::styled("AniTUI", Style::default().fg(LAVENDER).add_modifier(Modifier::BOLD)),
+        Span::styled("Nyaaminal", Style::default().fg(LAVENDER).add_modifier(Modifier::BOLD)),
         Span::styled("  │  ", Style::default().fg(EDGE)),
         Span::styled(badge, Style::default().fg(badge_color)),
     ];
@@ -165,8 +179,11 @@ fn particles(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn home(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
-    let show_ascii = area.width >= 48 && area.height >= 14;
-    let logo_h = if show_ascii { ASCII_LOGO.len() as u16 } else { 1 };
+    // Largest logo that fits, leaving room for the tagline and search box below it.
+    let logo = [LOGO, LOGO_COMPACT]
+        .into_iter()
+        .find(|logo| logo_width(logo) <= area.width && logo.len() as u16 + 8 <= area.height);
+    let logo_h = logo.map_or(1, |logo| logo.len() as u16);
     let total_h = logo_h + 7;
     let width = area.width.min(78);
     let center = Rect::new(
@@ -185,20 +202,20 @@ fn home(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     ])
     .split(center);
 
-    if show_ascii {
+    if let Some(logo) = logo {
         let shift = if app.motion {
             app.started.elapsed().as_secs_f32() * 0.6
         } else {
             0.0
         };
-        let lines: Vec<Line> = ASCII_LOGO
+        let logo_w = logo_width(logo);
+        let len = f32::from(logo_w);
+        let lines: Vec<Line> = logo
             .iter()
             .enumerate()
             .map(|(row_idx, row)| {
-                let chars: Vec<char> = row.chars().collect();
-                let len = chars.len().max(1) as f32;
-                let spans: Vec<Span> = chars
-                    .into_iter()
+                let spans: Vec<Span> = row
+                    .chars()
                     .enumerate()
                     .map(|(col_idx, ch)| {
                         let phase = (col_idx as f32 / len) * std::f32::consts::PI + (row_idx as f32 * 0.18) - shift;
@@ -214,10 +231,12 @@ fn home(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
                 Line::from(spans)
             })
             .collect();
-        frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), rows[0]);
+        // Centered on the whole area, not the narrower search column, so the wide logo is never clipped.
+        let logo_area = Rect::new(area.x + (area.width - logo_w) / 2, rows[0].y, logo_w, logo_h);
+        frame.render_widget(Paragraph::new(lines), logo_area);
     } else {
         frame.render_widget(
-            Paragraph::new("AniTUI")
+            Paragraph::new("Nyaaminal")
                 .alignment(Alignment::Center)
                 .style(Style::default().fg(LAVENDER).add_modifier(Modifier::BOLD)),
             rows[0],
@@ -1058,6 +1077,42 @@ mod tests {
         app.episode_list.select(Some(3));
         terminal.draw(|frame| draw(frame, &mut app, Duration::ZERO)).unwrap();
         assert_eq!(app.episode_list.offset(), 3, "scrolling up pins the selection to the top");
+    }
+
+    #[test]
+    fn logo_rows_line_up() {
+        for logo in [LOGO, LOGO_COMPACT] {
+            let width = logo_width(logo);
+            for row in logo {
+                // Equal display width keeps ears and tail on their letters; one column per char rules
+                // out double-width glyphs that render differently across terminals.
+                assert_eq!(row.width() as u16, width, "{row:?}");
+                assert_eq!(row.chars().count(), usize::from(width), "{row:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn home_picks_the_largest_logo_that_fits_and_keeps_it_aligned() {
+        for (width, logo) in [(110, LOGO), (80, LOGO_COMPACT)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 34)).unwrap();
+            let mut app = App::new(false, Picker::halfblocks());
+            terminal.draw(|frame| draw(frame, &mut app, Duration::ZERO)).unwrap();
+            let buf = terminal.backend().buffer();
+            let rows: Vec<String> = (0..buf.area.height)
+                .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+                .collect();
+            // Column where `text` starts in `row`, counted in cells.
+            let col = |row: &str, text: &str| row.find(text).map(|byte| row[..byte].chars().count());
+            let first = logo[0].trim();
+            let top = rows.iter().position(|row| row.contains(first)).expect("logo on screen");
+            let left = col(&rows[top], first).unwrap() - (logo[0].chars().count() - logo[0].trim_start().chars().count());
+            for (i, line) in logo.iter().enumerate() {
+                let text = line.trim();
+                let indent = line.chars().count() - line.trim_start().chars().count();
+                assert_eq!(col(&rows[top + i], text), Some(left + indent), "logo row {i} at width {width}");
+            }
+        }
     }
 
     #[test]

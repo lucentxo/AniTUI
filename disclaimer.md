@@ -3,7 +3,7 @@
 
 <div align="center">
 
-<h2>This project: AniTUI</h2>
+<h2>This project: Nyaaminal</h2>
 
 <br>
 

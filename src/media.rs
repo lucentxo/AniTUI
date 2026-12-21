@@ -70,7 +70,7 @@ pub(crate) fn client() -> Result<&'static Client> {
         return Ok(c);
     }
     let built = Client::builder()
-        .user_agent(concat!("AniTUI/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Nyaaminal/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(8))
         .pool_max_idle_per_host(6)

@@ -24,23 +24,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
-name = "anitui"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "crossterm",
- "html-escape",
- "image",
- "ratatui",
- "ratatui-image",
- "reqwest",
- "serde_json",
- "tachyonfx",
- "tempfile",
- "unicode-width",
-]
-
-[[package]]
 name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1269,6 +1252,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cabcc654086861f9e1bc5115258de62ef92c79b20f4615a1b0cc57c4e82027d4"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "nyaaminal"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crossterm",
+ "html-escape",
+ "image",
+ "ratatui",
+ "ratatui-image",
+ "reqwest",
+ "serde_json",
+ "tachyonfx",
+ "tempfile",
+ "unicode-width",
 ]
 
 [[package]]

@@ -33,7 +33,7 @@ pub struct Player {
 
 pub fn launch(stream: &crate::miruro::Stream, title: &str) -> Result<Player> {
     let executable = iina_executable()?;
-    let directory = tempfile::Builder::new().prefix("anitui-").tempdir_in("/tmp")?;
+    let directory = tempfile::Builder::new().prefix("nyaaminal-").tempdir_in("/tmp")?;
     let socket_path = directory.path().join("mpv.sock");
     let mut command = Command::new(executable);
     command

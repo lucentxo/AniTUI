@@ -962,7 +962,7 @@ fn query_picker() -> Picker {
 
 fn interactive(motion: bool) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        bail!("AniTUI needs an interactive terminal. Use --help or --smoke QUERY for noninteractive use.");
+        bail!("Nyaaminal needs an interactive terminal. Use --help or --smoke QUERY for noninteractive use.");
     }
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -972,7 +972,9 @@ fn interactive(motion: bool) -> Result<()> {
     enable_raw_mode()?;
     let _guard = TerminalGuard;
     execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
-    let picker = if std::env::var_os("ANITUI_HALFBLOCKS").is_some() {
+    // ANITUI_HALFBLOCKS is the pre-rename spelling, still honored for existing setups.
+    let halfblocks = std::env::var_os("NYAAMINAL_HALFBLOCKS").or_else(|| std::env::var_os("ANITUI_HALFBLOCKS"));
+    let picker = if halfblocks.is_some() {
         Picker::halfblocks()
     } else {
         query_picker()
@@ -1069,7 +1071,7 @@ fn smoke_player(path: &str) -> Result<()> {
         subtitles: None,
         audio: None,
     };
-    let mut player = player::launch(&stream, "AniTUI local playback check")?;
+    let mut player = player::launch(&stream, "Nyaaminal local playback check")?;
     let deadline = Instant::now() + Duration::from_secs(20);
     let initial = loop {
         let state = player.snapshot()?;
@@ -1117,13 +1119,13 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("--help" | "-h") => {
-            println!("AniTUI — an anime terminal companion for IINA\n\nUsage:\n  anitui [--no-motion]\n  anitui --smoke QUERY\n  anitui --resolve SHOW_ID EPISODE [--dub]\n  anitui --smoke-player LOCAL_MEDIA\n\n--smoke searches the real provider, lists episodes and fetches AniList artwork.\n--resolve resolves only the explicitly requested stream; never starts playback.\n--smoke-player launches only your supplied local file and checks actual IINA IPC.\n\nKeys: Enter select · arrows/j/k navigate · / search · Esc back · q quit\n      F2 motion · F3 artwork mode · d sub/dub (episodes) · s reveal synopsis · r retry\n      Space pause · left/right seek 10s · n/p next/previous episode\n      Ctrl-C exits everywhere; Esc exits from search.\n\nSet ANITUI_HALFBLOCKS=1 for portable Unicode artwork.\nNo API key required. Use only media you are authorized to access.");
+            println!("Nyaaminal — an anime terminal companion for IINA\n\nUsage:\n  nyaaminal [--no-motion]\n  nyaaminal --smoke QUERY\n  nyaaminal --resolve SHOW_ID EPISODE [--dub]\n  nyaaminal --smoke-player LOCAL_MEDIA\n\n--smoke searches the real provider, lists episodes and fetches AniList artwork.\n--resolve resolves only the explicitly requested stream; never starts playback.\n--smoke-player launches only your supplied local file and checks actual IINA IPC.\n\nKeys: Enter select · arrows/j/k navigate · / search · Esc back · q quit\n      F2 motion · F3 artwork mode · d sub/dub (episodes) · s reveal synopsis · r retry\n      Space pause · left/right seek 10s · n/p next/previous episode\n      Ctrl-C exits everywhere; Esc exits from search.\n\nSet NYAAMINAL_HALFBLOCKS=1 for portable Unicode artwork.\nNo API key required. Use only media you are authorized to access.");
             Ok(())
         }
-        Some("--smoke") => smoke(&args.next().context("Usage: anitui --smoke QUERY")?),
-        Some("--smoke-player") => smoke_player(&args.next().context("Usage: anitui --smoke-player LOCAL_MEDIA")?),
+        Some("--smoke") => smoke(&args.next().context("Usage: nyaaminal --smoke QUERY")?),
+        Some("--smoke-player") => smoke_player(&args.next().context("Usage: nyaaminal --smoke-player LOCAL_MEDIA")?),
         Some("--resolve") => {
-            let id = args.next().context("Usage: anitui --resolve SHOW_ID EPISODE [--dub]")?;
+            let id = args.next().context("Usage: nyaaminal --resolve SHOW_ID EPISODE [--dub]")?;
             let episode = args.next().context("An episode number is required")?;
             let dub = match args.next().as_deref() {
                 None => false,
@@ -1143,7 +1145,7 @@ fn main() -> Result<()> {
         }
         Some("--no-motion") => interactive(false),
         None => interactive(std::env::var_os("REDUCE_MOTION").is_none()),
-        Some(flag) => bail!("Unknown argument {flag:?}. See anitui --help."),
+        Some(flag) => bail!("Unknown argument {flag:?}. See nyaaminal --help."),
     }
 }
 

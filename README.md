@@ -1,6 +1,4 @@
-# AniTUI
-
-Rebranding soon find me a name :)
+# Nyaaminal
 
 A Rust TUI anime client featuring a native Miruro scraper, 
 direct Kitty graphics artwork with half-block fallback, 
@@ -16,37 +14,37 @@ mpv and VLC fallback coming soon.
 
 | Home | Search Results |
 | :---: | :---: |
-| ![AniTUI Home](.assets/preview-home.png) | ![AniTUI Search Results](.assets/preview-results.png) |
+| ![Nyaaminal Home](.assets/preview-home.png) | ![Nyaaminal Search Results](.assets/preview-results.png) |
 
 | Episodes & Preview | Now Playing (IINA) |
 | :---: | :---: |
-| ![AniTUI Episodes and Preview](.assets/preview-episodes.png) | ![AniTUI Now Playing](.assets/preview-playing.png) |
+| ![Nyaaminal Episodes and Preview](.assets/preview-episodes.png) | ![Nyaaminal Now Playing](.assets/preview-playing.png) |
 
 ## Install on macOS
 
-AniTUI plays through [IINA](https://iina.io/), installed in `/Applications` or
+Nyaaminal plays through [IINA](https://iina.io/), installed in `/Applications` or
 `~/Applications`.
 
 ### Homebrew (recommended)
 
 ```sh
 brew install --cask iina
-brew install lucentxo/anitui/anitui
-anitui
+brew install lucentxo/nyaaminal/nyaaminal
+nyaaminal
 ```
 
-Update with `brew upgrade anitui`. The binary is universal (Apple Silicon and
+Update with `brew upgrade nyaaminal`. The binary is universal (Apple Silicon and
 Intel).
 
 ### Manual download
 
-Download `anitui-macos-universal.tar.gz` from the
-[latest release](https://github.com/lucentxo/AniTUI/releases/latest), then:
+Download `nyaaminal-macos-universal.tar.gz` from the
+[latest release](https://github.com/lucentxo/Nyaaminal/releases/latest), then:
 
 ```sh
-tar xzf anitui-macos-universal.tar.gz
-xattr -d com.apple.quarantine anitui  # allow the unnotarized binary to run
-sudo mkdir -p /usr/local/bin && sudo mv anitui /usr/local/bin/
+tar xzf nyaaminal-macos-universal.tar.gz
+xattr -d com.apple.quarantine nyaaminal  # allow the unnotarized binary to run
+sudo mkdir -p /usr/local/bin && sudo mv nyaaminal /usr/local/bin/
 ```
 
 It is not notarized by Apple, which does not matter for Homebrew
@@ -58,7 +56,7 @@ browser.
 Requires Rust/Cargo.
 
 ```sh
-cargo install --git https://github.com/lucentxo/AniTUI
+cargo install --git https://github.com/lucentxo/Nyaaminal
 ```
 
 Or from a clone: `cargo run --release`.
@@ -75,20 +73,20 @@ Or from a clone: `cargo run --release`.
 | Navigation | `Esc` goes back, `/` returns to search, `q` quits outside search |
 | Anywhere | `Ctrl-C` quits, `F2` / click toggles motion, `F3` / click cycles artwork protocol |
 
-Use `anitui --no-motion` or set `REDUCE_MOTION=1` to disable animation.
+Use `nyaaminal --no-motion` or set `REDUCE_MOTION=1` to disable animation.
 Ghostty, Kitty, and iTerm2 support real artwork through terminal graphics.
 Other terminals fall back to colored Unicode half-blocks; force that mode with
-`ANITUI_HALFBLOCKS=1`.
+`NYAAMINAL_HALFBLOCKS=1`.
 
-Inside tmux, artwork is forwarded to the outer terminal (AniTUI turns on tmux's
+Inside tmux, artwork is forwarded to the outer terminal (Nyaaminal turns on tmux's
 `allow-passthrough` for its pane). This needs an outer terminal that honors tmux
-passthrough, such as Kitty, Ghostty or iTerm2; elsewhere AniTUI falls back to
+passthrough, such as Kitty, Ghostty or iTerm2; elsewhere Nyaaminal falls back to
 half-blocks after a short startup check.
 
 ### Streams, metadata and playback
 
 Search results, episode lists and streams come from [Miruro](https://miruro.cx/).
-If Cloudflare blocks those requests, AniTUI retries them through
+If Cloudflare blocks those requests, Nyaaminal retries them through
 [curl-impersonate](https://github.com/lexiforest/curl-impersonate) when it is
 installed.
 
@@ -98,18 +96,18 @@ titles/thumbnails require no API key, paired with [AniZip](https://api.ani.zip/)
 ratings, and runtimes. Metadata failures never prevent stream playback.
 Synopses are shown by default; press `s` to toggle spoiler mode.
 
-AniTUI launches its own IINA process with a private local mpv IPC socket.
+Nyaaminal launches its own IINA process with a private local mpv IPC socket.
 Progress, duration, and pause state come from IINA, not elapsed-time estimates.
-Leaving playback or quitting AniTUI stops only the IINA process it launched;
+Leaving playback or quitting Nyaaminal stops only the IINA process it launched;
 unrelated IINA windows are not controlled.
 
 ### Checks
 
 ```sh
 cargo test
-anitui --smoke frieren
-anitui --resolve SHOW_ID EPISODE
-anitui --smoke-player /absolute/path/to/local-media.mp4
+nyaaminal --smoke frieren
+nyaaminal --resolve SHOW_ID EPISODE
+nyaaminal --smoke-player /absolute/path/to/local-media.mp4
 ```
 
 ## Coming soon

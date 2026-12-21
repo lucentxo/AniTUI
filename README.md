@@ -2,10 +2,11 @@
 
 Rebranding soon find me a name :)
 
-A Rust TUI anime client built with `ratatui` and `tachyonfx`, featuring a
-native Miruro scraper, direct Kitty graphics artwork (`a=T,f=100,C=1`) with
-half-block fallback, AniList/AniZip metadata enrichment (Kitsu fallback), and
-real-time IINA playback telemetry over a private `mpv` IPC Unix socket.
+A Rust TUI anime client featuring a native Miruro scraper, 
+direct Kitty graphics artwork with half-block fallback, 
+AniList/AniZip metadata (Kitsu fallback), and real-time IINA 
+playback telemetry over a private `mpv` IPC Unix socket.
+
 Licensed under GPL-3.0-or-later.
 
 ## Showcase

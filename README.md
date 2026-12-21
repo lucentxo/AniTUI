@@ -53,6 +53,11 @@ Ghostty, Kitty, and iTerm2 support real artwork through terminal graphics.
 Other terminals fall back to colored Unicode half-blocks; force that mode with
 `ANITUI_HALFBLOCKS=1`.
 
+Inside tmux, artwork is forwarded to the outer terminal (AniTUI turns on tmux's
+`allow-passthrough` for its pane). This needs an outer terminal that honors tmux
+passthrough, such as Kitty, Ghostty or iTerm2; elsewhere AniTUI falls back to
+half-blocks after a short startup check.
+
 ### Metadata and playback
 
 Public [AniList](https://anilist.co/) metadata, cover artwork, and episode

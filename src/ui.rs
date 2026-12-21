@@ -3,7 +3,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Margin, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Gauge, List, ListItem, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
 use ratatui_image::StatefulImage;
@@ -446,9 +446,20 @@ fn episodes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             ep_inner,
         );
     } else {
+        // Build only the visible rows: long shows have 1000+ episodes and this runs every frame.
+        let height = usize::from(ep_inner.height).max(1);
+        let len = app.episodes.len();
+        let selected = app.episode_list.selected().map(|s| s.min(len - 1));
+        let mut offset = app.episode_list.offset().min(len - 1);
+        if let Some(s) = selected {
+            if s < offset {
+                offset = s;
+            } else if s >= offset + height {
+                offset = s + 1 - height;
+            }
+        }
         let max_title_len = ep_inner.width.saturating_sub(14) as usize;
-        let items: Vec<ListItem> = app
-            .episodes
+        let items: Vec<ListItem> = app.episodes[offset..(offset + height).min(len)]
             .iter()
             .map(|ep| {
                 let ep_num = ep.number.parse::<u32>().ok();
@@ -474,8 +485,10 @@ fn episodes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
                 .highlight_symbol("▸ ")
                 .highlight_style(Style::default().bg(HIGHLIGHT).fg(ROSE).add_modifier(Modifier::BOLD)),
             ep_inner,
-            &mut app.episode_list,
+            &mut ListState::default().with_selected(selected.map(|s| s - offset)),
         );
+        // Mouse hit-testing reads the offset back from the real list state.
+        *app.episode_list.offset_mut() = offset;
     }
 
     if wide {
@@ -541,7 +554,7 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     .split(show_inner);
 
     if has_poster {
-        if app.picker.protocol_type() == ratatui_image::picker::ProtocolType::Kitty && app.poster_image.is_some() {
+        if app.direct_kitty() && app.poster_art.is_some() {
             app.kitty.request(crate::kitty::Slot::Poster, app.poster_key, show_cols[0]);
         } else if let Some(poster) = app.poster.as_mut() {
             frame.render_stateful_widget(StatefulImage::default(), show_cols[0], poster);
@@ -592,7 +605,9 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         return;
     };
     let ep_num = ep.number.parse::<u32>().ok();
-    let has_thumb_url = ep_num.is_some_and(|n| app.episode_thumb_urls.contains_key(&n) || app.episode_thumbs.contains_key(&n));
+    let summary = ep_num.and_then(|n| app.episode_summaries.get(&n));
+    let has_thumb_url = summary.is_some_and(|s| s.thumbnail.is_some())
+        || ep_num.is_some_and(|n| app.episode_thumb_art.contains_key(&n));
     let has_thumb = ep_inner.width >= 38 && ep_inner.height >= 7 && has_thumb_url;
 
     let ep_cols = Layout::horizontal(if has_thumb {
@@ -603,11 +618,11 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     .split(ep_inner);
 
     if has_thumb {
-        if app.picker.protocol_type() == ratatui_image::picker::ProtocolType::Kitty
-            && ep_num.is_some_and(|n| app.episode_thumb_images.contains_key(&n))
-        {
+        if app.direct_kitty() && ep_num.is_some_and(|n| app.episode_thumb_art.contains_key(&n)) {
             if let Some(n) = ep_num {
-                app.kitty.request(crate::kitty::Slot::EpisodeThumb, u64::from(n), ep_cols[0]);
+                // Show ID in the high bits so another show's episode N is never mistaken for this one.
+                let key = (app.show_id << 32) | u64::from(n);
+                app.kitty.request(crate::kitty::Slot::EpisodeThumb, key, ep_cols[0]);
             }
         } else if let Some(proto) = ep_num.and_then(|n| app.episode_thumbs.get_mut(&n)) {
             frame.render_stateful_widget(StatefulImage::default(), ep_cols[0], proto);
@@ -621,7 +636,6 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     }
 
     let info_area = if has_thumb { ep_cols[2] } else { ep_cols[0] };
-    let summary = ep_num.and_then(|n| app.episode_summaries.get(&n));
     let ep_title = summary
         .map(|s| s.title.as_str())
         .unwrap_or("Title unavailable");
@@ -695,7 +709,7 @@ fn playing(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         let art_inner = art_block.inner(columns[0]);
         frame.render_widget(Clear, columns[0]);
         frame.render_widget(art_block, columns[0]);
-        if app.picker.protocol_type() == ratatui_image::picker::ProtocolType::Kitty && app.poster_image.is_some() {
+        if app.direct_kitty() && app.poster_art.is_some() {
             app.kitty.request(crate::kitty::Slot::Poster, app.poster_key, art_inner);
         } else if let Some(poster) = app.poster.as_mut() {
             frame.render_stateful_widget(StatefulImage::default(), art_inner, poster);
@@ -1023,6 +1037,29 @@ mod tests {
         assert!(!text.contains("Episode secret"));
         assert_eq!(time(f64::NAN), "--:--");
         assert_eq!(time(3661.0), "1:01:01");
+    }
+
+    #[test]
+    fn long_episode_list_renders_selection_and_keeps_click_offset() {
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        let mut app = App::new(false, Picker::halfblocks());
+        app.screen = Screen::Episodes;
+        app.episodes = (1..=1200).map(|n| crate::backend::Episode { number: n.to_string() }).collect();
+        app.episode_list.select(Some(1100));
+        terminal.draw(|frame| draw(frame, &mut app, Duration::ZERO)).unwrap();
+        let area = app.hits.episodes_area;
+        let offset = app.episode_list.offset();
+        assert!(offset <= 1100 && 1100 < offset + area.height as usize);
+        let row = |y: u16| -> String {
+            (area.x..area.right()).map(|x| terminal.backend().buffer()[(x, y)].symbol()).collect()
+        };
+        let selected_row = area.y + (1100 - offset) as u16;
+        assert!(row(selected_row).contains("▸ Ep 1101"), "{}", row(selected_row));
+        assert!(row(area.y).contains(&format!("Ep {}", offset + 1)));
+
+        app.episode_list.select(Some(3));
+        terminal.draw(|frame| draw(frame, &mut app, Duration::ZERO)).unwrap();
+        assert_eq!(app.episode_list.offset(), 3, "scrolling up pins the selection to the top");
     }
 
     #[test]

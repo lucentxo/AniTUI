@@ -179,7 +179,8 @@ impl Player {
         if !seconds.is_finite() {
             bail!("Seek offset must be finite");
         }
-        self.control(json!(["seek", seconds, "relative+exact"]))
+        // Keyframe seeks: exact seeks on network HLS must decode forward from the prior keyframe.
+        self.control(json!(["seek", seconds, "relative"]))
     }
 
     fn control(&mut self, command: Value) -> Result<()> {

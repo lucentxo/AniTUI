@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use image::{DynamicImage, ImageReader, Limits};
+use image::{imageops::FilterType, DynamicImage, ImageReader, Limits};
 use reqwest::blocking::{Client, Response};
 use serde_json::{json, Value};
 use std::io::{Cursor, Read};
@@ -51,6 +51,17 @@ pub struct EpisodeMetadata {
     pub score: Option<f64>,
     pub runtime: Option<u32>,
 }
+
+/// Decoded artwork plus its kitty-ready encoding, both prepared off the UI thread.
+pub struct Art {
+    pub image: DynamicImage,
+    pub png_base64: String,
+}
+
+/// Artwork is never shown larger than a ~30-cell column, so 720 px is ample even on Retina.
+const ART_MAX_PX: u32 = 720;
+/// 20 episodes per page; 100 pages covers the longest-running shows.
+const KITSU_MAX_PAGES: usize = 100;
 
 static HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 
@@ -332,55 +343,61 @@ fn kitsu_episodes(anilist_id: u64) -> Result<Vec<EpisodeSummary>> {
         .and_then(|item| item["relationships"]["item"]["data"]["id"].as_str())
         .context("Kitsu has no mapping for this show")?;
 
-    let ep_url = format!(
+    let mut ep_url = format!(
         "https://kitsu.io/api/edge/anime/{kitsu_id}/episodes?page[limit]=20&sort=number"
     );
-    let ep_resp = client()?.get(&ep_url).send().context("Kitsu episodes request failed")?;
-    let ep_data: Value = serde_json::from_slice(&limited_body(ep_resp, 2 * 1024 * 1024)?)?;
-    let items = ep_data["data"].as_array().context("Kitsu returned no episodes")?;
     let mut list = Vec::new();
-    for item in items {
-        let attr = &item["attributes"];
-        let Some(number) = attr["number"].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0) else {
-            continue;
-        };
-        let title = attr["canonicalTitle"]
-            .as_str()
-            .or_else(|| attr["titles"]["en_us"].as_str())
-            .or_else(|| attr["titles"]["en"].as_str())
-            .map(|t| plain_text(t, 200))
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| format!("Episode {number}"));
-        let synopsis = attr["synopsis"]
-            .as_str()
-            .or_else(|| attr["description"].as_str())
-            .map(|s| plain_text(s, 12_000))
-            .filter(|s| !s.is_empty());
-        let aired = attr["airdate"]
-            .as_str()
-            .map(|d| plain_text(d, 40))
-            .filter(|d| !d.is_empty());
-        let runtime = attr["length"]
-            .as_u64()
-            .and_then(|r| u32::try_from(r).ok())
-            .filter(|&r| r > 0);
-        let thumbnail = attr["thumbnail"]["original"]
-            .as_str()
-            .filter(|u| u.starts_with("https://"))
-            .map(str::to_owned);
-        list.push(EpisodeSummary {
-            number,
-            title,
-            synopsis,
-            aired,
-            score: None,
-            runtime,
-            thumbnail,
-            filler: false,
-            recap: false,
-        });
+    for _ in 0..KITSU_MAX_PAGES {
+        let ep_resp = client()?.get(&ep_url).send().context("Kitsu episodes request failed")?;
+        let ep_data: Value = serde_json::from_slice(&limited_body(ep_resp, 2 * 1024 * 1024)?)?;
+        let items = ep_data["data"].as_array().context("Kitsu returned no episodes")?;
+        list.extend(items.iter().filter_map(parse_kitsu_episode));
+        match ep_data["links"]["next"].as_str() {
+            Some(next) => ep_url = next.to_owned(),
+            None => break,
+        }
     }
     Ok(list)
+}
+
+fn parse_kitsu_episode(item: &Value) -> Option<EpisodeSummary> {
+    let attr = &item["attributes"];
+    let number = attr["number"].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0)?;
+    let title = attr["canonicalTitle"]
+        .as_str()
+        .or_else(|| attr["titles"]["en_us"].as_str())
+        .or_else(|| attr["titles"]["en"].as_str())
+        .map(|t| plain_text(t, 200))
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| format!("Episode {number}"));
+    let synopsis = attr["synopsis"]
+        .as_str()
+        .or_else(|| attr["description"].as_str())
+        .map(|s| plain_text(s, 12_000))
+        .filter(|s| !s.is_empty());
+    let aired = attr["airdate"]
+        .as_str()
+        .map(|d| plain_text(d, 40))
+        .filter(|d| !d.is_empty());
+    let runtime = attr["length"]
+        .as_u64()
+        .and_then(|r| u32::try_from(r).ok())
+        .filter(|&r| r > 0);
+    let thumbnail = attr["thumbnail"]["original"]
+        .as_str()
+        .filter(|u| u.starts_with("https://"))
+        .map(str::to_owned);
+    Some(EpisodeSummary {
+        number,
+        title,
+        synopsis,
+        aired,
+        score: None,
+        runtime,
+        thumbnail,
+        filler: false,
+        recap: false,
+    })
 }
 
 fn normalized_title(title: &str) -> String {
@@ -465,7 +482,7 @@ fn plain_text(input: &str, limit: usize) -> String {
     safe.trim().to_owned()
 }
 
-pub fn cover(url: &str) -> Result<DynamicImage> {
+pub fn cover(url: &str) -> Result<Art> {
     let bytes = limited_body(
         client()?.get(url).send().context("Artwork download failed")?,
         8 * 1024 * 1024,
@@ -476,7 +493,14 @@ pub fn cover(url: &str) -> Result<DynamicImage> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    reader.decode().context("Artwork could not be decoded safely")
+    let image = reader.decode().context("Artwork could not be decoded safely")?;
+    let image = if image.width() > ART_MAX_PX || image.height() > ART_MAX_PX {
+        image.resize(ART_MAX_PX, ART_MAX_PX, FilterType::Triangle)
+    } else {
+        image
+    };
+    let png_base64 = crate::kitty::png_base64(&image).context("Artwork could not be encoded")?;
+    Ok(Art { image, png_base64 })
 }
 
 #[cfg(test)]

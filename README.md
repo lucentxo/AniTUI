@@ -1,6 +1,4 @@
-# Nyaaminal
-
-# ฅ(^ω^ฅ)
+# Nyaaminal ฅ(^ω^ฅ)
 
 A Rust TUI anime client featuring a native Miruro scraper, 
 direct Kitty graphics artwork with half-block fallback, 

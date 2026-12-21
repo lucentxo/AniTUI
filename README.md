@@ -18,7 +18,7 @@ screen. Licensed under GPL-3.0-or-later.
 ## Install on macOS
 
 AniTUI plays through [IINA](https://iina.io/), installed in `/Applications` or
-`~/Applications`. `sh` and `curl` ship with macOS.
+`~/Applications`.
 
 ### Homebrew (recommended)
 
@@ -56,10 +56,6 @@ cargo install --git https://github.com/lucentxo/AniTUI
 
 Or from a clone: `cargo run --release`.
 
-The stream resolver is built into the executable; nothing else needs to be
-installed. Provider changes or Cloudflare blocking may require a resolver update
-or `curl-impersonate`.
-
 ### Controls
 
 | Screen | Keys |
@@ -82,7 +78,12 @@ Inside tmux, artwork is forwarded to the outer terminal (AniTUI turns on tmux's
 passthrough, such as Kitty, Ghostty or iTerm2; elsewhere AniTUI falls back to
 half-blocks after a short startup check.
 
-### Metadata and playback
+### Streams, metadata and playback
+
+Search results, episode lists and streams come from [Miruro](https://miruro.cx/).
+If Cloudflare blocks those requests, AniTUI retries them through
+[curl-impersonate](https://github.com/lexiforest/curl-impersonate) when it is
+installed.
 
 Public [AniList](https://anilist.co/) metadata, cover artwork, and episode
 titles/thumbnails require no API key, paired with [AniZip](https://api.ani.zip/)

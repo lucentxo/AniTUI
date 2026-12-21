@@ -1,8 +1,7 @@
 //! Miruro provider: search, episode lists and stream resolution.
 //!
 //! Miruro is a SvelteKit site whose data ships inside the page as JavaScript
-//! literals (devalue format), parsed by [`js`]. Source selection follows
-//! ani-cli's Miruro scraper (GPL-3.0, <https://github.com/pystardust/ani-cli>).
+//! literals (devalue format), parsed by [`js`].
 
 use crate::media::{client, limited_body, plain_text};
 use anyhow::{bail, ensure, Context, Result};

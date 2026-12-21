@@ -1204,7 +1204,9 @@ mod tests {
             })
         }
 
-        let scratch = "/Users/lucent/.gemini/antigravity/brain/75b500d0-40c2-4a47-bb98-87436ab60321/scratch";
+        // Rendered to PNGs by scripts/screenshots.swift, which runs this test first.
+        let scratch = concat!(env!("CARGO_MANIFEST_DIR"), "/target/screenshots");
+        std::fs::create_dir_all(scratch).unwrap();
         let cover_path = format!("{scratch}/cover.png");
         let thumb_path = format!("{scratch}/ep1.png");
 

@@ -7,9 +7,9 @@ direct Kitty graphics artwork with half-block fallback,
 AniList/AniZip metadata (Kitsu fallback), and real-time IINA 
 playback telemetry.
 
-## REQUIRES IINA (https://iina.io/)
-
 Licensed under GPL-3.0-or-later.
+
+## REQUIRES IINA (https://iina.io/)
 
 ## Showcase
 

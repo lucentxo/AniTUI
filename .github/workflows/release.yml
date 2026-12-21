@@ -11,7 +11,7 @@ jobs:
     # Intel runner: builds both slices, and its pool has had capacity when arm64 queues stalled.
     runs-on: macos-15-intel
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - name: Check tag matches Cargo.toml
@@ -19,11 +19,12 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME != Cargo.toml v$version"; exit 1; }
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - run: cargo test --locked
       - name: Build universal binary
         run: |
           cargo build --locked --release --target aarch64-apple-darwin
           cargo build --locked --release --target x86_64-apple-darwin
+          # Tests reuse the host slice's release dependencies instead of a third full build.
+          cargo test --locked --release --target "$(rustc -vV | sed -n 's/^host: //p')"
           lipo -create -output anitui \
             target/aarch64-apple-darwin/release/anitui \
             target/x86_64-apple-darwin/release/anitui

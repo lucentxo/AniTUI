@@ -105,3 +105,14 @@ anitui --smoke frieren
 anitui --resolve SHOW_ID EPISODE
 anitui --smoke-player /absolute/path/to/local-media.mp4
 ```
+
+## Coming soon
+
+- AniList tracking
+- Themes
+- mpv and VLC fallback
+- Linux and Android support (full)
+- Windows and iOS support (very beta)
+- Discord Rich Presence
+- Skip intro, outro, filler and recaps (optional auto-skip)
+- GUI?

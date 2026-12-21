@@ -29,7 +29,9 @@ jobs:
             target/aarch64-apple-darwin/release/anitui \
             target/x86_64-apple-darwin/release/anitui
           lipo -info anitui
-          tar czf anitui-macos-universal.tar.gz anitui LICENSE README.md
+          # ustar has no sparse-file encoding, so GNU tar unpacks the binary intact too.
+          COPYFILE_DISABLE=1 tar --format ustar -czf anitui-macos-universal.tar.gz anitui LICENSE README.md
+          tar -tzf anitui-macos-universal.tar.gz
           shasum -a 256 anitui-macos-universal.tar.gz | tee anitui-macos-universal.tar.gz.sha256
       - name: Publish release
         run: gh release create "$GITHUB_REF_NAME" anitui-macos-universal.tar.gz anitui-macos-universal.tar.gz.sha256 --generate-notes

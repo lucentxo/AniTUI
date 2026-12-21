@@ -1,10 +1,9 @@
 # AniTUI
 
-An animated Rust terminal interface for the `ani-cli` resolver, with an
-ASCII gradient home page, drifting background particles, anime search, show and
-episode previews with cover artwork and episode thumbnails, and a live IINA
-Now Playing companion screen. This fork retains `ani-cli`'s GPL-3.0 license and
-upstream attribution.
+An animated Rust terminal anime browser with an ASCII gradient home page,
+drifting background particles, anime search, show and episode previews with
+cover artwork and episode thumbnails, and a live IINA Now Playing companion
+screen. Licensed under GPL-3.0-or-later.
 
 ## Showcase
 
@@ -57,9 +56,9 @@ cargo install --git https://github.com/lucentxo/AniTUI
 
 Or from a clone: `cargo run --release`.
 
-The provider script is embedded in the executable; it does not require a separate
-`ani-cli` installation or `fzf`. Provider changes or Cloudflare blocking may require
-an upstream resolver update or `curl-impersonate`.
+The stream resolver is built into the executable; nothing else needs to be
+installed. Provider changes or Cloudflare blocking may require a resolver update
+or `curl-impersonate`.
 
 ### Controls
 

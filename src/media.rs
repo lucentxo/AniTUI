@@ -65,12 +65,12 @@ const KITSU_MAX_PAGES: usize = 100;
 
 static HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 
-fn client() -> Result<&'static Client> {
+pub(crate) fn client() -> Result<&'static Client> {
     if let Some(c) = HTTP_CLIENT.get() {
         return Ok(c);
     }
     let built = Client::builder()
-        .user_agent("AniTUI/0.2 (AniList and AniZip metadata)")
+        .user_agent(concat!("AniTUI/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(8))
         .pool_max_idle_per_host(6)
@@ -80,7 +80,7 @@ fn client() -> Result<&'static Client> {
     Ok(HTTP_CLIENT.get().expect("client initialized"))
 }
 
-fn limited_body(response: Response, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn limited_body(response: Response, limit: usize) -> Result<Vec<u8>> {
     let response = response.error_for_status()?;
     if response.content_length().is_some_and(|size| size > limit as u64) {
         bail!("Media response exceeds the size limit");
@@ -411,7 +411,7 @@ fn normalized_title(title: &str) -> String {
         .collect()
 }
 
-fn plain_text(input: &str, limit: usize) -> String {
+pub(crate) fn plain_text(input: &str, limit: usize) -> String {
     let mut without_tags = String::with_capacity(input.len());
     let mut tag = false;
     for c in input.chars() {

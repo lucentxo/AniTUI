@@ -1,6 +1,6 @@
-mod backend;
 mod kitty;
 mod media;
+mod miruro;
 mod player;
 mod ui;
 
@@ -63,13 +63,13 @@ const THUMB_DEBOUNCE: Duration = Duration::from_millis(150);
 const THUMB_CACHE_LIMIT: usize = 32;
 
 enum Message {
-    Search(u64, Result<Vec<backend::Show>>),
-    Episodes(u64, Result<Vec<backend::Episode>>),
+    Search(u64, Result<Vec<miruro::Show>>),
+    Episodes(u64, Result<Vec<miruro::Episode>>),
     EpisodeGuide(u64, Result<Vec<media::EpisodeSummary>>),
     EpisodeThumbnailImage(u64, u32, Result<media::Art>),
     Metadata(u64, Result<media::Metadata>),
     Cover(u64, Result<media::Art>),
-    Launched(u64, Option<u64>),
+    Launched(u64),
     Playback(u64, Result<player::Playback>),
     LaunchError(u64, anyhow::Error),
     Input(io::Result<Event>),
@@ -95,10 +95,10 @@ enum Control {
 pub struct App {
     pub screen: Screen,
     pub query: String,
-    pub shows: Vec<backend::Show>,
+    pub shows: Vec<miruro::Show>,
     pub show_list: ListState,
-    pub selected_show: Option<backend::Show>,
-    pub episodes: Vec<backend::Episode>,
+    pub selected_show: Option<miruro::Show>,
+    pub episodes: Vec<miruro::Episode>,
     pub episode_list: ListState,
     pub episode_summaries: HashMap<u32, media::EpisodeSummary>,
     pub episode_thumbs: HashMap<u32, StatefulProtocol>,
@@ -305,7 +305,7 @@ impl App {
         let id = self.search_id;
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let _ = tx.send(Message::Search(id, backend::search(&query)));
+            let _ = tx.send(Message::Search(id, miruro::search(&query)));
         });
     }
 
@@ -338,7 +338,7 @@ impl App {
         let id = self.show_id;
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let _ = tx.send(Message::Episodes(id, backend::episodes(&show.id)));
+            let _ = tx.send(Message::Episodes(id, miruro::episodes(&show.id)));
         });
     }
 
@@ -481,7 +481,7 @@ impl App {
         self.controls = Some(controls);
         thread::spawn(move || {
             let result = (|| -> Result<()> {
-                let stream = backend::resolve(&show.id, &episode.number, dub)?;
+                let stream = miruro::resolve(&show.id, &episode.number, dub)?;
                 if generation.load(Ordering::SeqCst) != id {
                     return Ok(());
                 }
@@ -490,7 +490,7 @@ impl App {
                 if generation.load(Ordering::SeqCst) != id {
                     return Ok(());
                 }
-                if tx.send(Message::Launched(id, stream.mal_id)).is_err() {
+                if tx.send(Message::Launched(id)).is_err() {
                     return Ok(());
                 }
                 loop {
@@ -680,19 +680,8 @@ impl App {
                     }
                 }
             },
-            Message::Launched(id, mal_id) if id == self.playback_id.load(Ordering::SeqCst) => {
+            Message::Launched(id) if id == self.playback_id.load(Ordering::SeqCst) => {
                 self.launching = false;
-                if let Some(mal_id) = mal_id {
-                    if self.mal_id != Some(mal_id) {
-                        self.mal_id = Some(mal_id);
-                        if self.metadata.is_none() {
-                            self.load_metadata();
-                        }
-                        if self.episode_summaries.values().all(|s| s.synopsis.is_none()) {
-                            self.load_episode_extras();
-                        }
-                    }
-                }
                 self.load_episode_metadata();
             }
             Message::Playback(id, result) if id == self.playback_id.load(Ordering::SeqCst) => match result {
@@ -1032,9 +1021,9 @@ fn interactive(motion: bool) -> Result<()> {
 }
 
 fn smoke(query: &str) -> Result<()> {
-    let shows = backend::search(query).context("Backend search failed")?;
+    let shows = miruro::search(query).context("Miruro search failed")?;
     let show = shows.first().context("Search returned no shows")?;
-    let episodes = backend::episodes(&show.id).context("Episode listing failed")?;
+    let episodes = miruro::episodes(&show.id).context("Episode listing failed")?;
     let metadata = media::lookup(show.anilist_id, show.mal_id, &show.title).context("AniList metadata failed")?;
     let artwork = match metadata.cover_url.as_deref() {
         Some(url) => {
@@ -1060,14 +1049,13 @@ fn smoke_player(path: &str) -> Result<()> {
     if !path.is_file() {
         bail!("--smoke-player requires a local media file");
     }
-    let stream = backend::Stream {
+    let stream = miruro::Stream {
         url: path.to_string_lossy().into_owned(),
         referer: String::new(),
         origin: None,
         hls: false,
         subtitles: None,
         audio: None,
-        mal_id: None,
     };
     let mut player = player::launch(&stream, "AniTUI local playback check")?;
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -1130,13 +1118,13 @@ fn main() -> Result<()> {
                 Some("--dub") => true,
                 Some(_) => bail!("Expected --dub"),
             };
-            let stream = backend::resolve(&id, &episode, dub)?;
+            let stream = miruro::resolve(&id, &episode, dub)?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
                     "url": stream.url, "referer": stream.referer, "origin": stream.origin,
                     "hls": stream.hls, "subtitles": stream.subtitles,
-                    "audio": stream.audio, "mal_id": stream.mal_id, "playback_launched": false
+                    "audio": stream.audio, "playback_launched": false
                 }))?
             );
             Ok(())
@@ -1158,7 +1146,7 @@ mod tests {
         app.tx
             .send(Message::Search(
                 1,
-                Ok(vec![backend::Show {
+                Ok(vec![miruro::Show {
                     id: "old".into(),
                     title: "old".into(),
                     anilist_id: None,
@@ -1171,7 +1159,7 @@ mod tests {
         app.tx
             .send(Message::Search(
                 2,
-                Ok(vec![backend::Show {
+                Ok(vec![miruro::Show {
                     id: "new".into(),
                     title: "new".into(),
                     anilist_id: Some(1),
@@ -1221,7 +1209,7 @@ mod tests {
             ))
             .unwrap();
         app.tx
-            .send(Message::Episodes(4, Ok(vec![backend::Episode { number: "1".into() }])))
+            .send(Message::Episodes(4, Ok(vec![miruro::Episode { number: "1".into() }])))
             .unwrap();
         app.messages();
         assert_eq!(app.metadata.as_ref().unwrap().title, "Authoritative title");
@@ -1274,7 +1262,7 @@ mod tests {
         assert!(app.error.is_none());
         assert!(app.retry.is_none());
         app.tx
-            .send(Message::Episodes(5, Ok(vec![backend::Episode { number: "2".into() }])))
+            .send(Message::Episodes(5, Ok(vec![miruro::Episode { number: "2".into() }])))
             .unwrap();
         app.messages();
         assert!(!app.loading_episodes);
@@ -1339,7 +1327,7 @@ mod tests {
                 }]),
             ))
             .unwrap();
-        app.episodes.push(backend::Episode { number: "1".into() });
+        app.episodes.push(miruro::Episode { number: "1".into() });
         app.playing_episode = Some(0);
         app.messages();
         app.load_episode_metadata();
@@ -1347,34 +1335,5 @@ mod tests {
         assert_eq!(app.episode_metadata.as_ref().unwrap().synopsis, "Current synopsis");
         app.stop_player();
         assert!(app.episode_metadata.is_none());
-    }
-
-    #[test]
-    fn launch_retains_authoritative_mal_id_despite_existing_metadata() {
-        let mut app = App::new(false, Picker::halfblocks());
-        app.metadata = Some(media::Metadata {
-            title: "Title match".into(),
-            native_title: None,
-            synopsis: String::new(),
-            cover_url: None,
-            episodes: None,
-            format: None,
-            status: None,
-            season_year: None,
-            score: None,
-            genres: vec![],
-            studio: None,
-            duration: None,
-            streaming_episodes: vec![],
-        });
-        app.launching = true;
-        let id = app.playback_id.load(Ordering::SeqCst);
-        app.tx.send(Message::Launched(id, Some(52991))).unwrap();
-        app.messages();
-        assert_eq!(app.mal_id, Some(52991));
-        assert!(!app.launching);
-        app.tx.send(Message::Launched(id, None)).unwrap();
-        app.messages();
-        assert_eq!(app.mal_id, Some(52991));
     }
 }

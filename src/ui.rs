@@ -674,14 +674,12 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         let ep_syn = summary
             .and_then(|s| s.synopsis.as_deref())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                if app.episode_guide_loading {
-                    "Loading episode synopsis…"
-                } else if !app.episode_guide_status.is_empty() {
-                    app.episode_guide_status.as_str()
-                } else {
-                    "No episode synopsis available."
-                }
+            .unwrap_or(if app.episode_guide_loading {
+                "Loading episode synopsis…"
+            } else if !app.episode_guide_status.is_empty() {
+                app.episode_guide_status.as_str()
+            } else {
+                "No episode synopsis available."
             });
         lines.push(Line::styled(ep_syn, Style::default().fg(TEXT)));
     } else {
@@ -1044,7 +1042,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
         let mut app = App::new(false, Picker::halfblocks());
         app.screen = Screen::Episodes;
-        app.episodes = (1..=1200).map(|n| crate::backend::Episode { number: n.to_string() }).collect();
+        app.episodes = (1..=1200).map(|n| crate::miruro::Episode { number: n.to_string() }).collect();
         app.episode_list.select(Some(1100));
         terminal.draw(|frame| draw(frame, &mut app, Duration::ZERO)).unwrap();
         let area = app.hits.episodes_area;

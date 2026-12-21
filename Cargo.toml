@@ -14,7 +14,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 ratatui = "0.30.2"
 ratatui-image = { version = "11.1", default-features = false, features = ["crossterm"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tachyonfx = { version = "0.25.2", default-features = false, features = ["std", "std-duration"] }
 tempfile = "3"

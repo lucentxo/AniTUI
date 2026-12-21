@@ -31,7 +31,7 @@ pub struct Player {
     request_id: u64,
 }
 
-pub fn launch(stream: &crate::backend::Stream, title: &str) -> Result<Player> {
+pub fn launch(stream: &crate::miruro::Stream, title: &str) -> Result<Player> {
     let executable = iina_executable()?;
     let directory = tempfile::Builder::new().prefix("anitui-").tempdir_in("/tmp")?;
     let socket_path = directory.path().join("mpv.sock");

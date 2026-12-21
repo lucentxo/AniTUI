@@ -16,21 +16,44 @@ upstream attribution.
 | :---: | :---: |
 | ![AniTUI Episodes and Preview](.assets/preview-episodes.png) | ![AniTUI Now Playing](.assets/preview-playing.png) |
 
-## Run AniTUI on macOS
+## Install on macOS
 
-Requires Rust/Cargo, `sh`, `curl`, and [IINA](https://iina.io/) installed in
-`/Applications` or `~/Applications`.
+AniTUI plays through [IINA](https://iina.io/), installed in `/Applications` or
+`~/Applications`. `sh` and `curl` ship with macOS.
 
-```sh
-cargo run --release
-```
-
-To install the executable:
+### Homebrew (recommended)
 
 ```sh
-cargo install --path .
+brew install --cask iina
+brew install lucentxo/anitui/anitui
 anitui
 ```
+
+Update with `brew upgrade anitui`. The binary is universal (Apple Silicon and
+Intel). It is not notarized by Apple, which does not matter for Homebrew
+installs: macOS only blocks unsigned programs that were downloaded through a
+browser.
+
+### Manual download
+
+Download `anitui-macos-universal.tar.gz` from the
+[latest release](https://github.com/lucentxo/AniTUI/releases/latest), then:
+
+```sh
+tar xzf anitui-macos-universal.tar.gz
+xattr -d com.apple.quarantine anitui  # allow the unnotarized binary to run
+sudo mkdir -p /usr/local/bin && sudo mv anitui /usr/local/bin/
+```
+
+### From source
+
+Requires Rust/Cargo.
+
+```sh
+cargo install --git https://github.com/lucentxo/AniTUI
+```
+
+Or from a clone: `cargo run --release`.
 
 The provider script is embedded in the executable; it does not require a separate
 `ani-cli` installation or `fzf`. Provider changes or Cloudflare blocking may require
@@ -80,8 +103,18 @@ anitui --resolve SHOW_ID EPISODE
 anitui --smoke-player /absolute/path/to/local-media.mp4
 ```
 
-### Updating this fork
+### Releasing
 
-Use git to update AniTUI. The inherited `ani-cli -U` self-updater is disabled
-because it would overwrite fork changes with upstream code. The upstream
-`ani-cli` documentation is retained below.
+Bump `version` in `Cargo.toml`, commit, then push a matching tag:
+
+```sh
+git tag v0.1.1 && git push origin v0.1.1
+```
+
+The release workflow builds the universal binary and publishes it with its
+SHA-256. Point the formula in
+[lucentxo/homebrew-anitui](https://github.com/lucentxo/homebrew-anitui) at the
+new version and checksum.
+
+The inherited `ani-cli -U` self-updater is disabled because it would overwrite
+fork changes with upstream code.

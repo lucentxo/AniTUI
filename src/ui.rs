@@ -11,8 +11,8 @@ use std::time::Duration;
 use tachyonfx::EffectRenderer;
 use unicode_width::UnicodeWidthStr;
 
-pub const BG: Color = Color::Rgb(15, 14, 23);
-const PANEL: Color = Color::Rgb(24, 22, 38);
+/// One surface color for the screen and every panel, so boxes differ only by their borders.
+pub const BG: Color = Color::Rgb(24, 22, 38);
 const HIGHLIGHT: Color = Color::Rgb(42, 38, 66);
 const TEXT: Color = Color::Rgb(240, 238, 248);
 const LAVENDER: Color = Color::Rgb(187, 154, 247);
@@ -254,7 +254,7 @@ fn home(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(border_color))
         .title(Span::styled(" Search Anime ", Style::default().fg(LAVENDER).add_modifier(Modifier::BOLD)))
-        .style(Style::default().bg(PANEL));
+        .style(Style::default().bg(BG));
     let inner = border.inner(search_cols[0]);
     frame.render_widget(Clear, search_cols[0]);
     frame.render_widget(border, search_cols[0]);
@@ -298,7 +298,7 @@ fn home(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(if ready { ROSE } else { EDGE }))
-            .style(Style::default().bg(if ready { HIGHLIGHT } else { PANEL }));
+            .style(Style::default().bg(if ready { HIGHLIGHT } else { BG }));
         let btn_inner = btn_border.inner(btn_rect);
         frame.render_widget(Clear, btn_rect);
         frame.render_widget(btn_border, btn_rect);
@@ -337,7 +337,7 @@ fn results(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(EDGE))
-        .style(Style::default().bg(PANEL));
+        .style(Style::default().bg(BG));
     let inner = panel.inner(rows[1]);
     frame.render_widget(Clear, rows[1]);
     frame.render_widget(panel, rows[1]);
@@ -428,7 +428,7 @@ fn episodes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(EDGE))
         .title(Span::styled(ep_title, Style::default().fg(LAVENDER).add_modifier(Modifier::BOLD)))
-        .style(Style::default().bg(PANEL));
+        .style(Style::default().bg(BG));
     let ep_inner = ep_block.inner(columns[0]);
     frame.render_widget(Clear, columns[0]);
     frame.render_widget(ep_block, columns[0]);
@@ -540,7 +540,7 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(EDGE))
         .title(Span::styled(" Show Preview ", Style::default().fg(LAVENDER).add_modifier(Modifier::BOLD)))
-        .style(Style::default().bg(PANEL));
+        .style(Style::default().bg(BG));
     let show_inner = show_block.inner(rows[0]);
     frame.render_widget(Clear, rows[0]);
     frame.render_widget(show_block, rows[0]);
@@ -592,7 +592,7 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(ROSE))
         .title(Span::styled(" Episode Preview ", Style::default().fg(ROSE).add_modifier(Modifier::BOLD)))
-        .style(Style::default().bg(PANEL));
+        .style(Style::default().bg(BG));
     let ep_inner = ep_block.inner(rows[2]);
     frame.render_widget(Clear, rows[2]);
     frame.render_widget(ep_block, rows[2]);
@@ -705,7 +705,7 @@ fn playing(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(EDGE))
-            .style(Style::default().bg(PANEL));
+            .style(Style::default().bg(BG));
         let art_inner = art_block.inner(columns[0]);
         frame.render_widget(Clear, columns[0]);
         frame.render_widget(art_block, columns[0]);
@@ -730,7 +730,7 @@ fn playing(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(EDGE))
-        .style(Style::default().bg(PANEL));
+        .style(Style::default().bg(BG));
     let card_inner = card.inner(main);
     frame.render_widget(Clear, main);
     frame.render_widget(card, main);

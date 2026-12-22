@@ -1,6 +1,6 @@
 # Nyaaminal ฅ(^ω^ฅ)
 
-A Rust TUI anime client featuring a native episode scraper, 
+Nyaaminal is a Rust TUI anime client featuring a native episode scraper, 
 direct Kitty graphics artwork with half-block fallback, 
 AniList/AniZip metadata (Kitsu fallback), and real-time IINA 
 playback telemetry.

@@ -4,7 +4,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   macos:
@@ -33,7 +33,57 @@ jobs:
           COPYFILE_DISABLE=1 tar --format ustar -czf nyaaminal-macos-universal.tar.gz nyaaminal LICENSE README.md
           tar -tzf nyaaminal-macos-universal.tar.gz
           shasum -a 256 nyaaminal-macos-universal.tar.gz | tee nyaaminal-macos-universal.tar.gz.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-universal
+          path: nyaaminal-macos-universal.tar.gz*
+          if-no-files-found: error
+
+  linux:
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      # Compiles ring's C code; Rust links its own bundled static musl.
+      TARGET_CC: musl-gcc
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup target add "$ARCH-unknown-linux-musl"
+      - name: Build static binary
+        run: |
+          cargo build --locked --release --target "$ARCH-unknown-linux-musl"
+          cargo test --locked --release --target "$ARCH-unknown-linux-musl"
+          archive=nyaaminal-linux-$ARCH.tar.gz
+          tar -czf "$archive" -C "target/$ARCH-unknown-linux-musl/release" nyaaminal -C "$GITHUB_WORKSPACE" LICENSE README.md
+          tar -tzf "$archive"
+          sha256sum "$archive" | tee "$archive.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.arch }}
+          path: nyaaminal-linux-${{ matrix.arch }}.tar.gz*
+          if-no-files-found: error
+
+  publish:
+    # Needs every build, so a failed one never leaves a partial release.
+    needs: [macos, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
       - name: Publish release
-        run: gh release create "$GITHUB_REF_NAME" nyaaminal-macos-universal.tar.gz nyaaminal-macos-universal.tar.gz.sha256 --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" nyaaminal-*.tar.gz nyaaminal-*.tar.gz.sha256 --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

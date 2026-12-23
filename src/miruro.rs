@@ -263,7 +263,7 @@ fn height(label: &str) -> u32 {
     digits.parse().unwrap_or(0)
 }
 
-/// A playable variant with everything IINA needs.
+/// A playable variant with everything the player needs.
 #[derive(Debug)]
 struct Link {
     quality: u32,
@@ -389,7 +389,7 @@ fn attribute<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     }
 }
 
-// Validation: IDs and episode numbers end up in URLs; stream URLs end up in IINA arguments.
+// Validation: IDs and episode numbers end up in URLs; stream URLs end up in player arguments.
 
 fn validate_id(id: &str) -> Result<()> {
     ensure!(

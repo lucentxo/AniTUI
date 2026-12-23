@@ -1,7 +1,12 @@
+mod anilist;
+mod aniskip;
+mod config;
+mod discord;
 mod kitty;
 mod media;
 mod miruro;
 mod player;
+mod theme;
 mod ui;
 
 use anyhow::{bail, Context, Result};
@@ -38,7 +43,7 @@ use std::{
         Arc,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tachyonfx::{fx, Effect, Interpolation};
 
@@ -56,7 +61,12 @@ pub enum Retry {
     Episodes,
     Metadata,
     Playback,
+    /// Record this episode as watched on AniList.
+    Track(u32),
 }
+
+/// Share of an episode after which it counts as watched.
+const WATCHED_RATIO: f64 = 0.85;
 
 /// Scrolling waits this long on an episode before downloading its thumbnail.
 const THUMB_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -73,15 +83,21 @@ enum Message {
     Launched(u64),
     Playback(u64, Result<player::Playback>),
     LaunchError(u64, anyhow::Error),
+    Skips(u64, Result<Vec<aniskip::Segment>>),
+    /// The AniList progress of a show when it is opened.
+    Progress(u64, Result<u32>),
+    /// Show, episode, and the AniList progress after recording it.
+    Tracked(u64, u32, Result<u32>),
+    /// A checked AniList token and the account name it belongs to.
+    LoggedIn(Result<(String, String)>),
     Input(io::Result<Event>),
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub struct UiHits {
     pub search_button: Rect,
-    pub motion_pill: Rect,
-    pub art_pill: Rect,
-    pub retry_pill: Rect,
+    /// Footer items and the key each one stands for.
+    pub pills: Vec<(Rect, KeyCode)>,
     pub dub_pill: Rect,
     pub results_area: Rect,
     pub episodes_area: Rect,
@@ -90,6 +106,7 @@ pub struct UiHits {
 enum Control {
     Pause,
     Seek(f64),
+    SeekTo(f64),
     Stop,
 }
 
@@ -120,6 +137,7 @@ pub struct App {
     pub metadata_status: String,
     pub playback: Option<player::Playback>,
     controls: Option<Sender<Control>>,
+    player_thread: Option<thread::JoinHandle<()>>,
     tx: Sender<Message>,
     rx: Receiver<Message>,
     pub search_id: u64,
@@ -139,6 +157,25 @@ pub struct App {
     pub error: Option<String>,
     pub retry: Option<Retry>,
     pub picker: Picker,
+    pub theme: &'static theme::Theme,
+    /// Name of the video player in use.
+    pub player: &'static str,
+    /// Episodes watched according to AniList; 0 when not logged in.
+    pub watched: u32,
+    /// Latest AniList result or problem.
+    pub notice: String,
+    /// Token typed so far while the AniList panel is open.
+    pub login: Option<String>,
+    pub login_status: String,
+    pub auto_skip: bool,
+    skips: Vec<aniskip::Segment>,
+    /// Whether skip times were requested, and the episode recorded, for this playback.
+    skips_requested: bool,
+    tracked: bool,
+    pub discord: Option<Sender<Option<discord::Activity>>>,
+    /// Paused state and start time (Unix seconds) last sent to Discord.
+    presence: Option<(bool, i64)>,
+    config: config::Config,
     pub hits: UiHits,
     native_protocol: ProtocolType,
     needs_clear: bool,
@@ -177,6 +214,7 @@ impl App {
             episode_metadata_status: String::new(),
             playback: None,
             controls: None,
+            player_thread: None,
             tx,
             rx,
             search_id: 0,
@@ -192,14 +230,122 @@ impl App {
             synopsis: true,
             motion,
             started: Instant::now(),
-            effect: Self::entrance(Screen::Home),
+            effect: Self::entrance(&theme::THEMES[0], Screen::Home),
             error: None,
             retry: None,
             picker,
+            theme: &theme::THEMES[0],
+            player: player::name(),
+            watched: 0,
+            notice: String::new(),
+            login: None,
+            login_status: String::new(),
+            auto_skip: false,
+            skips: vec![],
+            skips_requested: false,
+            tracked: false,
+            discord: None,
+            presence: None,
+            config: config::Config::default(),
             hits: UiHits::default(),
             native_protocol,
             needs_clear: false,
             exit: None,
+        }
+    }
+
+    fn apply_config(&mut self, config: config::Config) {
+        if let Some(theme) = config.text("theme").and_then(theme::by_name) {
+            self.theme = theme;
+            self.effect = Self::entrance(theme, self.screen);
+        }
+        self.auto_skip = config.flag("auto_skip");
+        if config.flag("discord") {
+            self.discord = Some(discord::spawn());
+        }
+        self.config = config;
+    }
+
+    fn save(&mut self, key: &str, value: impl Into<serde_json::Value>) {
+        if let Err(error) = self.config.set(key, value.into()) {
+            self.error = Some(format!("{error:#}"));
+        }
+    }
+
+    fn toggle_motion(&mut self) {
+        self.motion = !self.motion;
+        self.effect = Self::entrance(self.theme, self.screen);
+    }
+
+    fn cycle_theme(&mut self, back: bool) {
+        self.theme = theme::cycle(self.theme, back);
+        self.save("theme", self.theme.name);
+    }
+
+    fn toggle_discord(&mut self) {
+        self.presence = None;
+        if self.discord.take().is_none() {
+            self.discord = Some(discord::spawn());
+        }
+        self.save("discord", self.discord.is_some());
+    }
+
+    fn toggle_auto_skip(&mut self) {
+        self.auto_skip = !self.auto_skip;
+        self.save("auto_skip", self.auto_skip);
+    }
+
+    /// The logged-in AniList account.
+    pub fn anilist_user(&self) -> Option<&str> {
+        self.config.text("anilist_token")?;
+        Some(self.config.text("anilist_user").unwrap_or("on"))
+    }
+
+    fn toggle_login(&mut self) {
+        self.login_status.clear();
+        if self.login.take().is_some() {
+            return;
+        }
+        self.login = Some(String::new());
+        if self.anilist_user().is_none() {
+            open_url(anilist::LOGIN_URL);
+        }
+    }
+
+    /// Keys typed into the AniList panel; a paste arrives as one key per character.
+    fn login_key(&mut self, key: KeyEvent) {
+        let logged_in = self.anilist_user().is_some();
+        let Some(token) = &mut self.login else { return };
+        match key.code {
+            KeyCode::Esc => self.login = None,
+            KeyCode::Enter if logged_in => {
+                self.save("anilist_token", serde_json::Value::Null);
+                self.save("anilist_user", serde_json::Value::Null);
+                self.watched = 0;
+                self.login = None;
+            }
+            KeyCode::Enter => {
+                let token = token.trim().to_owned();
+                if token.is_empty() {
+                    return;
+                }
+                self.login_status = "Checking the token…".into();
+                let tx = self.tx.clone();
+                thread::spawn(move || {
+                    let _ = tx.send(Message::LoggedIn(anilist::viewer(&token).map(|user| (token, user))));
+                });
+            }
+            KeyCode::Backspace => {
+                token.pop();
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => token.clear(),
+            KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                // AniList tokens are about 1 KB.
+                if token.len() < 8192 {
+                    token.push(c);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -255,18 +401,18 @@ impl App {
         }
     }
 
-    fn entrance(screen: Screen) -> Effect {
+    fn entrance(theme: &theme::Theme, screen: Screen) -> Effect {
         match screen {
             Screen::Home => fx::coalesce((550, Interpolation::CubicOut)),
-            Screen::Results => fx::slide_in(tachyonfx::Motion::LeftToRight, 12, 0, ui::BG, (350, Interpolation::QuadOut)),
-            Screen::Episodes => fx::fade_from_fg(ui::MUTED, (400, Interpolation::QuadOut)),
+            Screen::Results => fx::slide_in(tachyonfx::Motion::LeftToRight, 12, 0, theme.bg, (350, Interpolation::QuadOut)),
+            Screen::Episodes => fx::fade_from_fg(theme.muted, (400, Interpolation::QuadOut)),
             Screen::Playing => fx::coalesce((450, Interpolation::QuadOut)),
         }
     }
 
     fn transition(&mut self, screen: Screen) {
         self.screen = screen;
-        self.effect = Self::entrance(screen);
+        self.effect = Self::entrance(self.theme, screen);
         self.error = None;
         self.retry = None;
     }
@@ -289,6 +435,8 @@ impl App {
         self.thumb_due = None;
         self.episode_guide_loading = false;
         self.episode_guide_status.clear();
+        self.watched = 0;
+        self.notice.clear();
     }
 
     fn search(&mut self) {
@@ -325,6 +473,135 @@ impl App {
         self.load_episodes();
         self.load_metadata();
         self.load_episode_extras();
+        self.load_progress();
+    }
+
+    fn load_progress(&self) {
+        let Some(token) = self.config.text("anilist_token").map(str::to_owned) else {
+            return;
+        };
+        let (id, anilist_id, mal_id) = (self.show_id, self.anilist_id, self.mal_id);
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Message::Progress(id, anilist::progress(&token, anilist_id, mal_id)));
+        });
+    }
+
+    fn track(&self, episode: u32) {
+        let Some(token) = self.config.text("anilist_token").map(str::to_owned) else {
+            return;
+        };
+        let (id, anilist_id, mal_id) = (self.show_id, self.anilist_id, self.mal_id);
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = anilist::watched(&token, anilist_id, mal_id, episode);
+            let _ = tx.send(Message::Tracked(id, episode, result));
+        });
+    }
+
+    /// Moves a fresh episode list to the first unwatched episode.
+    fn select_next_episode(&mut self) {
+        if self.screen != Screen::Episodes || self.watched == 0 || self.episode_list.selected() != Some(0) {
+            return;
+        }
+        let watched = f64::from(self.watched);
+        let next = self.episodes.iter().position(|ep| ep.number.parse::<f64>().is_ok_and(|n| n > watched));
+        if let Some(index) = next {
+            self.episode_list.select(Some(index));
+            self.ensure_selected_episode_preview();
+        }
+    }
+
+    /// Number of the playing episode; `None` for specials such as 12.5.
+    fn playing_number(&self) -> Option<u32> {
+        let number = self.episodes.get(self.playing_episode?)?.number.parse().ok()?;
+        (number > 0).then_some(number)
+    }
+
+    /// The skippable segment under the playback position.
+    pub fn current_skip(&self) -> Option<&aniskip::Segment> {
+        let playback = self.playback.as_ref().filter(|playback| playback.connected && !playback.ended)?;
+        // The last second is left out so an exact landing never offers the same skip again.
+        self.skips
+            .iter()
+            .find(|segment| playback.position >= segment.start && playback.position < segment.end - 1.0)
+    }
+
+    /// Runs everything driven by the player's position: skipping, tracking and presence.
+    fn playback_advanced(&mut self) {
+        let Some(playback) = &self.playback else { return };
+        if playback.ended {
+            self.clear_presence();
+            return;
+        }
+        if !playback.connected || playback.duration <= 0.0 {
+            return;
+        }
+        let (position, duration, paused) = (playback.position, playback.duration, playback.paused);
+        if !self.skips_requested {
+            self.skips_requested = true;
+            if let (Some(mal_id), Some(episode)) = (self.mal_id, self.playing_number()) {
+                let id = self.playback_id.load(Ordering::SeqCst);
+                let tx = self.tx.clone();
+                thread::spawn(move || {
+                    let _ = tx.send(Message::Skips(id, aniskip::segments(mal_id, episode, duration)));
+                });
+            }
+        }
+        if !self.tracked && position >= duration * WATCHED_RATIO {
+            self.tracked = true;
+            if let Some(episode) = self.playing_number() {
+                self.track(episode);
+            }
+        }
+        if self.auto_skip {
+            if let Some((start, end)) = self.current_skip().filter(|s| !s.skipped).map(|s| (s.start, s.end)) {
+                for segment in self.skips.iter_mut().filter(|segment| segment.start == start) {
+                    segment.skipped = true;
+                }
+                self.control(Control::SeekTo(end));
+            }
+        }
+        self.update_presence(position, duration, paused);
+    }
+
+    fn update_presence(&mut self, position: f64, duration: f64, paused: bool) {
+        let Some(discord) = &self.discord else { return };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+        let start = now - position;
+        // Resend only after a pause, resume or seek; Discord advances the time itself.
+        let unchanged = self.presence.is_some_and(|(was_paused, was_start)| {
+            was_paused == paused && (paused || (was_start - start as i64).abs() <= 2)
+        });
+        if unchanged {
+            return;
+        }
+        let episode = self.playing_episode.and_then(|index| self.episodes.get(index));
+        let activity = discord::Activity {
+            title: self
+                .metadata
+                .as_ref()
+                .map(|metadata| metadata.title.clone())
+                .or_else(|| self.selected_show.as_ref().map(|show| show.title.clone()))
+                .unwrap_or_default(),
+            state: format!(
+                "Episode {}{}",
+                episode.map_or("", |episode| episode.number.as_str()),
+                if paused { " · paused" } else { "" }
+            ),
+            cover: self.metadata.as_ref().and_then(|metadata| metadata.cover_url.clone()),
+            span: (!paused).then_some(((start * 1000.0) as i64, ((start + duration) * 1000.0) as i64)),
+        };
+        let _ = discord.send(Some(activity));
+        self.presence = Some((paused, start as i64));
+    }
+
+    fn clear_presence(&mut self) {
+        if self.presence.take().is_some() {
+            if let Some(discord) = &self.discord {
+                let _ = discord.send(None);
+            }
+        }
     }
 
     fn load_episodes(&mut self) {
@@ -452,6 +729,10 @@ impl App {
         if let Some(controls) = self.controls.take() {
             let _ = controls.send(Control::Stop);
         }
+        self.clear_presence();
+        self.skips.clear();
+        self.skips_requested = false;
+        self.tracked = false;
         self.playback = None;
         self.launching = false;
         self.episode_metadata = None;
@@ -473,6 +754,8 @@ impl App {
         self.playing_episode = Some(index);
         self.episode_list.select(Some(index));
         self.launching = true;
+        self.player = player::name();
+        self.notice.clear();
         self.load_episode_metadata();
         let id = self.playback_id.load(Ordering::SeqCst);
         let generation = self.playback_id.clone();
@@ -480,7 +763,7 @@ impl App {
         let tx = self.tx.clone();
         let (controls, commands) = mpsc::channel();
         self.controls = Some(controls);
-        thread::spawn(move || {
+        self.player_thread = Some(thread::spawn(move || {
             let result = (|| -> Result<()> {
                 let stream = miruro::resolve(&show.id, &episode.number, dub)?;
                 if generation.load(Ordering::SeqCst) != id {
@@ -510,6 +793,11 @@ impl App {
                                 let _ = tx.send(Message::Playback(id, Err(error)));
                             }
                         }
+                        Ok(Control::SeekTo(position)) => {
+                            if let Err(error) = player.seek_to(position) {
+                                let _ = tx.send(Message::Playback(id, Err(error)));
+                            }
+                        }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
                     let snapshot = player.snapshot();
@@ -521,7 +809,7 @@ impl App {
             if let Err(error) = result {
                 let _ = tx.send(Message::LaunchError(id, error));
             }
-        });
+        }));
     }
 
     /// Handles every queued message without blocking.
@@ -566,6 +854,7 @@ impl App {
                     Ok(episodes) => {
                         self.episodes = episodes;
                         self.episode_list.select((!self.episodes.is_empty()).then_some(0));
+                        self.select_next_episode();
                         self.ensure_selected_episode_preview();
                     }
                     Err(error) => self.fail(error, Retry::Episodes),
@@ -688,10 +977,48 @@ impl App {
             Message::Playback(id, result) if id == self.playback_id.load(Ordering::SeqCst) => match result {
                 Ok(playback) => {
                     self.playback = Some(playback);
+                    self.playback_advanced();
                 }
                 Err(error) => {
                     self.playback = None;
                     self.fail(error, Retry::Playback);
+                }
+            },
+            Message::Skips(id, result) if id == self.playback_id.load(Ordering::SeqCst) => match result {
+                Ok(skips) => self.skips = skips,
+                Err(error) => self.notice = format!("Skip times unavailable: {error:#}"),
+            },
+            Message::Progress(id, result) if id == self.show_id => match result {
+                Ok(watched) => {
+                    self.watched = watched;
+                    self.select_next_episode();
+                }
+                Err(error) => self.notice = format!("AniList progress unavailable: {error:#}"),
+            },
+            Message::Tracked(id, episode, result) if id == self.show_id => match result {
+                Ok(watched) => {
+                    self.watched = watched;
+                    self.notice = format!("✓ AniList: {watched} watched");
+                }
+                Err(error) => {
+                    self.notice = format!("Episode {episode} not saved (r retries): {error:#}");
+                    if self.error.is_none() {
+                        self.retry = Some(Retry::Track(episode));
+                    }
+                }
+            },
+            Message::LoggedIn(result) if self.login.is_some() => match result {
+                Ok((token, user)) => {
+                    self.save("anilist_token", token);
+                    self.save("anilist_user", user);
+                    self.login = None;
+                    if matches!(self.screen, Screen::Episodes | Screen::Playing) {
+                        self.load_progress();
+                    }
+                }
+                Err(error) => {
+                    self.login = Some(String::new());
+                    self.login_status = format!("{error:#}");
                 }
             },
             Message::LaunchError(id, error) if id == self.playback_id.load(Ordering::SeqCst) => {
@@ -715,6 +1042,7 @@ impl App {
                     self.launch(index);
                 }
             }
+            Some(Retry::Track(episode)) => self.track(episode),
             None => {}
         }
     }
@@ -726,13 +1054,35 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'q')) {
             return true;
         }
-        if key.code == KeyCode::F(2) {
-            self.motion = !self.motion;
-            self.effect = Self::entrance(self.screen);
-            return false;
+        match key.code {
+            KeyCode::F(2) => {
+                self.toggle_motion();
+                return false;
+            }
+            KeyCode::F(3) => {
+                self.toggle_artwork_protocol();
+                return false;
+            }
+            KeyCode::F(4) => {
+                self.cycle_theme(key.modifiers.contains(KeyModifiers::SHIFT));
+                return false;
+            }
+            KeyCode::F(5) => {
+                self.toggle_discord();
+                return false;
+            }
+            KeyCode::F(6) => {
+                self.toggle_auto_skip();
+                return false;
+            }
+            KeyCode::F(7) => {
+                self.toggle_login();
+                return false;
+            }
+            _ => {}
         }
-        if key.code == KeyCode::F(3) {
-            self.toggle_artwork_protocol();
+        if self.login.is_some() {
+            self.login_key(key);
             return false;
         }
         if self.screen == Screen::Home {
@@ -791,7 +1141,12 @@ impl App {
                         self.launch(index);
                     }
                 }
-                _ => {}
+                Screen::Playing => {
+                    if let Some(end) = self.current_skip().map(|segment| segment.end) {
+                        self.control(Control::SeekTo(end));
+                    }
+                }
+                Screen::Home => {}
             },
             KeyCode::Char(' ') if self.screen == Screen::Playing => self.control(Control::Pause),
             KeyCode::Left if self.screen == Screen::Playing => self.control(Control::Seek(-10.0)),
@@ -825,17 +1180,15 @@ impl App {
         let pos = Position::new(mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if self.hits.motion_pill.contains(pos) {
-                    self.motion = !self.motion;
-                    self.effect = Self::entrance(self.screen);
-                    return;
+                match self.hits.pills.iter().find(|(area, _)| area.contains(pos)).map(|&(_, key)| key) {
+                    Some(KeyCode::Char('r')) => return self.retry(),
+                    Some(key) => {
+                        self.key(KeyEvent::new(key, KeyModifiers::NONE));
+                        return;
+                    }
+                    None => {}
                 }
-                if self.hits.art_pill.contains(pos) {
-                    self.toggle_artwork_protocol();
-                    return;
-                }
-                if self.retry.is_some() && self.hits.retry_pill.contains(pos) {
-                    self.retry();
+                if self.login.is_some() {
                     return;
                 }
                 if self.screen == Screen::Home && self.hits.search_button.contains(pos) {
@@ -902,6 +1255,12 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         self.stop_player();
+        // Exiting ends the player thread, so let it close the player and remove its socket first.
+        // Bounded, because it may still be waiting for the network.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while self.player_thread.as_ref().is_some_and(|thread| !thread.is_finished()) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -964,6 +1323,7 @@ fn interactive(motion: bool) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         bail!("Nyaaminal needs an interactive terminal. Use --help or --smoke QUERY for noninteractive use.");
     }
+    let config = config::Config::load()?;
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore_terminal();
@@ -982,6 +1342,7 @@ fn interactive(motion: bool) -> Result<()> {
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     terminal.clear()?;
     let mut app = App::new(motion, picker);
+    app.apply_config(config);
     // Input arrives on the same channel as network and playback results, so the loop
     // wakes immediately for either and handles every queued event before redrawing.
     let input = app.tx.clone();
@@ -1079,7 +1440,7 @@ fn smoke_player(path: &str) -> Result<()> {
             break state;
         }
         if Instant::now() >= deadline {
-            bail!("IINA did not report actual playback telemetry within 20 seconds");
+            bail!("{} did not report actual playback telemetry within 20 seconds", player.name);
         }
         thread::sleep(Duration::from_millis(100));
     };
@@ -1090,7 +1451,7 @@ fn smoke_player(path: &str) -> Result<()> {
             break;
         }
         if Instant::now() >= deadline {
-            bail!("IINA did not acknowledge the pause toggle");
+            bail!("{} did not acknowledge the pause toggle", player.name);
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -1101,7 +1462,7 @@ fn smoke_player(path: &str) -> Result<()> {
             break state;
         }
         if Instant::now() >= deadline {
-            bail!("IINA did not report the requested seek");
+            bail!("{} did not report the requested seek", player.name);
         }
         thread::sleep(Duration::from_millis(100));
     };
@@ -1115,11 +1476,25 @@ fn smoke_player(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Opens the browser if there is one; the AniList panel shows the address as well.
+fn open_url(url: &'static str) {
+    use std::process::{Command, Stdio};
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    thread::spawn(move || {
+        let _ = Command::new(opener)
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("--help" | "-h") => {
-            println!("Nyaaminal — an anime terminal companion for IINA\n\nUsage:\n  nyaaminal [--no-motion]\n  nyaaminal --smoke QUERY\n  nyaaminal --resolve SHOW_ID EPISODE [--dub]\n  nyaaminal --smoke-player LOCAL_MEDIA\n\n--smoke searches the real provider, lists episodes and fetches AniList artwork.\n--resolve resolves only the explicitly requested stream; never starts playback.\n--smoke-player launches only your supplied local file and checks actual IINA IPC.\n\nKeys: Enter select · arrows/j/k navigate · / search · Esc back · q quit\n      F2 motion · F3 artwork mode · d sub/dub (episodes) · s reveal synopsis · r retry\n      Space pause · left/right seek 10s · n/p next/previous episode\n      Ctrl-C exits everywhere; Esc exits from search.\n\nSet NYAAMINAL_HALFBLOCKS=1 for portable Unicode artwork.\nNo API key required. Use only media you are authorized to access.");
+            println!("Nyaaminal — an anime terminal companion for IINA and mpv\n\nUsage:\n  nyaaminal [--no-motion]\n  nyaaminal --smoke QUERY\n  nyaaminal --resolve SHOW_ID EPISODE [--dub]\n  nyaaminal --smoke-player LOCAL_MEDIA\n\n--smoke searches the real provider, lists episodes and fetches AniList artwork.\n--resolve resolves only the explicitly requested stream; never starts playback.\n--smoke-player launches only your supplied local file and checks actual player IPC.\n\nKeys: Enter select · arrows/j/k navigate · / search · Esc back · q quit\n      F2 motion · F3 artwork mode · F4/Shift-F4 theme · F5 Discord presence\n      F6 auto-skip · F7 AniList login\n      d sub/dub (episodes) · s reveal synopsis · r retry\n      Space pause · left/right seek 10s · n/p next/previous episode\n      Enter skip intro/outro/recap\n      Ctrl-C exits everywhere; Esc exits from search.\n\nSet NYAAMINAL_HALFBLOCKS=1 for portable Unicode artwork.\nSet NYAAMINAL_PLAYER=mpv or iina to choose the player.\nNo API key required. Use only media you are authorized to access.");
             Ok(())
         }
         Some("--smoke") => smoke(&args.next().context("Usage: nyaaminal --smoke QUERY")?),
@@ -1284,6 +1659,61 @@ mod tests {
         app.loading_episodes = true;
         app.invalidate_show();
         assert!(!app.loading_episodes);
+    }
+
+    #[test]
+    fn playback_position_drives_skips_and_next_episode_selection() {
+        let mut app = App::new(false, Picker::halfblocks());
+        let (controls, commands) = mpsc::channel();
+        app.controls = Some(controls);
+        app.screen = Screen::Playing;
+        app.skips = vec![aniskip::Segment { label: "intro", start: 3.0, end: 93.0, skipped: false }];
+        let play = |app: &mut App, position: f64| {
+            let playback = player::Playback { position, duration: 1000.0, connected: true, ..Default::default() };
+            app.handle(Message::Playback(0, Ok(playback)));
+            match commands.try_recv() {
+                Ok(Control::SeekTo(end)) => Some(end),
+                _ => None,
+            }
+        };
+        assert_eq!(play(&mut app, 10.0), None, "auto-skip is off");
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(play(&mut app, 93.0), Some(93.0), "Enter skips by hand");
+        assert!(app.current_skip().is_none());
+        app.auto_skip = true;
+        assert_eq!(play(&mut app, 10.0), Some(93.0));
+        assert_eq!(play(&mut app, 10.0), None, "seeking back plays the intro");
+        assert!(!app.tracked);
+        play(&mut app, 850.0);
+        assert!(app.tracked);
+
+        app.screen = Screen::Episodes;
+        app.episodes = ["1", "2", "2.5", "3"].map(|n| miruro::Episode { number: n.into() }).into();
+        app.episode_list.select(Some(0));
+        app.handle(Message::Progress(0, Ok(2)));
+        assert_eq!(app.episode_list.selected(), Some(2));
+        app.handle(Message::Tracked(0, 3, Err(anyhow::anyhow!("offline"))));
+        assert!(matches!(app.retry, Some(Retry::Track(3))));
+    }
+
+    #[test]
+    fn anilist_panel_captures_typing_and_logs_in_and_out() {
+        let mut app = App::new(false, Picker::halfblocks());
+        let press = |app: &mut App, code| assert!(!app.key(KeyEvent::new(code, KeyModifiers::NONE)));
+        app.screen = Screen::Results;
+        app.login = Some(String::new());
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(app.login.as_deref(), Some("q"), "q types into the panel instead of quitting");
+        app.handle(Message::LoggedIn(Err(anyhow::anyhow!("rejected"))));
+        assert_eq!((app.login.as_deref(), app.login_status.as_str()), (Some(""), "rejected"));
+        app.handle(Message::LoggedIn(Ok(("token".into(), "mochi".into()))));
+        assert!(app.login.is_none());
+        assert_eq!(app.anilist_user(), Some("mochi"));
+        press(&mut app, KeyCode::F(7));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.login.is_none() && app.anilist_user().is_none());
+        app.handle(Message::LoggedIn(Ok(("late".into(), "mochi".into()))));
+        assert!(app.anilist_user().is_none(), "a cancelled login stays cancelled");
     }
 
     #[test]

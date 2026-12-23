@@ -1,4 +1,5 @@
 use crate::{App, Screen};
+use crossterm::event::KeyCode;
 use ratatui::{
     layout::{Alignment, Constraint, Layout, Margin, Rect},
     style::{Color, Modifier, Style},
@@ -10,18 +11,6 @@ use ratatui_image::StatefulImage;
 use std::time::Duration;
 use tachyonfx::EffectRenderer;
 use unicode_width::UnicodeWidthStr;
-
-/// One surface color for the screen and every panel, so boxes differ only by their borders.
-pub const BG: Color = Color::Rgb(24, 22, 38);
-const HIGHLIGHT: Color = Color::Rgb(42, 38, 66);
-const TEXT: Color = Color::Rgb(240, 238, 248);
-const LAVENDER: Color = Color::Rgb(187, 154, 247);
-const ROSE: Color = Color::Rgb(255, 137, 180);
-const CYAN: Color = Color::Rgb(125, 207, 255);
-const GOLD: Color = Color::Rgb(224, 175, 104);
-const MINT: Color = Color::Rgb(158, 206, 106);
-pub const MUTED: Color = Color::Rgb(132, 127, 165);
-const EDGE: Color = Color::Rgb(56, 50, 82);
 
 /// Wordmark with cat ears on the "AA" and a tail curling off the L; rows share one width.
 const LOGO: &[&str] = &[
@@ -50,13 +39,14 @@ const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧
 const BARS: &[&str] = &["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
 pub fn draw(frame: &mut Frame<'_>, app: &mut App, elapsed: Duration) {
+    let theme = app.theme;
     app.hits = Default::default();
     app.kitty.begin_frame();
     let area = frame.area();
-    frame.render_widget(Block::default().style(Style::default().bg(BG).fg(TEXT)), area);
+    frame.render_widget(Block::default().style(Style::default().bg(theme.bg).fg(theme.text)), area);
     if area.width < 20 || area.height < 8 {
         frame.render_widget(
-            Paragraph::new("Nyaaminal\nEnlarge to 20 × 8\nCtrl-C to quit").style(Style::default().fg(LAVENDER)),
+            Paragraph::new("Nyaaminal\nEnlarge to 20 × 8\nCtrl-C to quit").style(Style::default().fg(theme.primary)),
             area,
         );
         return;
@@ -77,16 +67,20 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, elapsed: Duration) {
     .inner(Margin::new(if area.width >= 40 { 2 } else { 1 }, 1));
 
     let error_height = if app.error.is_some() { 3.min(content.height / 3) } else { 0 };
+    let pills = pills(app, content.width);
+    let pill_rows = pills.last().map_or(1, |pill| pill.row + 1).min((content.height / 7).max(1));
     let rows = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(1),
         Constraint::Length(error_height),
-        Constraint::Length(2),
+        Constraint::Length(1 + pill_rows),
     ])
     .split(content);
 
     header(frame, app, rows[0]);
     match app.screen {
+        // Replaces the screen rather than covering it: kitty artwork would show through.
+        _ if app.login.is_some() => login(frame, app, rows[1]),
         Screen::Home => home(frame, app, rows[1]),
         Screen::Results => results(frame, app, rows[1]),
         Screen::Episodes => episodes(frame, app, rows[1]),
@@ -95,12 +89,12 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, elapsed: Duration) {
     if let Some(error) = &app.error {
         frame.render_widget(
             Paragraph::new(format!("⚠ {error}  (Press r to retry, Esc to go back)"))
-                .style(Style::default().fg(ROSE))
+                .style(Style::default().fg(theme.accent))
                 .wrap(Wrap { trim: true }),
             rows[2],
         );
     }
-    footer(frame, app, rows[3]);
+    footer(frame, app, pills, rows[3]);
 
     if app.motion {
         let effect_area = match app.screen {
@@ -119,7 +113,9 @@ fn spinner_frame(app: &App) -> &'static str {
     SPINNER[idx]
 }
 
-fn lerp_color(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> Color {
+fn lerp_color(a: Color, b: Color, t: f32) -> Color {
+    let (Color::Rgb(ar, ag, ab), Color::Rgb(br, bg, bb)) = (a, b) else { return b };
+    let (a, b) = ((ar, ag, ab), (br, bg, bb));
     let t = t.clamp(0.0, 1.0);
     Color::Rgb(
         (a.0 as f32 + (b.0 as f32 - a.0 as f32) * t) as u8,
@@ -129,28 +125,30 @@ fn lerp_color(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> Color {
 }
 
 fn header(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let theme = app.theme;
     let (badge, badge_color) = match app.screen {
-        Screen::Home => ("home", CYAN),
-        Screen::Results => ("search results", LAVENDER),
-        Screen::Episodes => ("episodes & preview", ROSE),
-        Screen::Playing => ("now playing · IINA", MINT),
+        Screen::Home => ("home".into(), theme.info),
+        Screen::Results => ("search results".into(), theme.primary),
+        Screen::Episodes => ("episodes & preview".into(), theme.accent),
+        Screen::Playing => (format!("now playing · {}", app.player), theme.success),
     };
     let mut spans = vec![
-        Span::styled("✦ ", Style::default().fg(ROSE)),
-        Span::styled("Nyaaminal", Style::default().fg(LAVENDER).add_modifier(Modifier::BOLD)),
-        Span::styled("  │  ", Style::default().fg(EDGE)),
+        Span::styled("✦ ", Style::default().fg(theme.accent)),
+        Span::styled("Nyaaminal", Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)),
+        Span::styled("  │  ", Style::default().fg(theme.edge)),
         Span::styled(badge, Style::default().fg(badge_color)),
     ];
     if app.searching || app.loading_episodes || app.launching {
         spans.push(Span::styled(
             format!("   {} loading…", spinner_frame(app)),
-            Style::default().fg(GOLD),
+            Style::default().fg(theme.warn),
         ));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn particles(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let theme = app.theme;
     if !app.motion || area.width < 36 || area.height < 12 {
         return;
     }
@@ -166,10 +164,10 @@ fn particles(frame: &mut Frame<'_>, app: &App, area: Rect) {
         let x = area.x + ((base_x + drift) % u64::from(area.width.max(1))) as u16;
         let sym = symbols[(index as usize + (phase / 6) as usize) % symbols.len()];
         let color = match (index + phase / 8) % 4 {
-            0 => Color::Rgb(88, 60, 100),
-            1 => Color::Rgb(66, 62, 105),
-            2 => Color::Rgb(54, 78, 102),
-            _ => EDGE,
+            0 => lerp_color(theme.bg, theme.accent, 0.28),
+            1 => lerp_color(theme.bg, theme.primary, 0.28),
+            2 => lerp_color(theme.bg, theme.info, 0.28),
+            _ => theme.edge,
         };
         frame.render_widget(
             Paragraph::new(sym).style(Style::default().fg(color)),
@@ -179,6 +177,7 @@ fn particles(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn home(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
+    let theme = app.theme;
     // Largest logo that fits, leaving room for the tagline and search box below it.
     let logo = [LOGO, LOGO_COMPACT]
         .into_iter()
@@ -221,9 +220,9 @@ fn home(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
                         let phase = (col_idx as f32 / len) * std::f32::consts::PI + (row_idx as f32 * 0.18) - shift;
                         let wave = phase.sin() * 0.5 + 0.5;
                         let color = if wave < 0.5 {
-                            lerp_color((255, 137, 180), (187, 154, 247), wave * 2.0)
+                            lerp_color(theme.accent, theme.primary, wave * 2.0)
                         } else {
-                            lerp_color((187, 154, 247), (125, 207, 255), (wave - 0.5) * 2.0)
+                            lerp_color(theme.primary, theme.info, (wave - 0.5) * 2.0)
                         };
                         Span::styled(ch.to_string(), Style::default().fg(color).add_modifier(Modifier::BOLD))
                     })
@@ -238,17 +237,17 @@ fn home(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         frame.render_widget(
             Paragraph::new("Nyaaminal")
                 .alignment(Alignment::Center)
-                .style(Style::default().fg(LAVENDER).add_modifier(Modifier::BOLD)),
+                .style(Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)),
             rows[0],
         );
     }
 
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("✦ ", Style::default().fg(ROSE)),
-            Span::styled("anime terminal companion for ", Style::default().fg(MUTED)),
-            Span::styled("IINA", Style::default().fg(CYAN).add_modifier(Modifier::BOLD)),
-            Span::styled(" ✦", Style::default().fg(ROSE)),
+            Span::styled("✦ ", Style::default().fg(theme.accent)),
+            Span::styled("anime terminal companion for ", Style::default().fg(theme.muted)),
+            Span::styled(app.player, Style::default().fg(theme.info).add_modifier(Modifier::BOLD)),
+            Span::styled(" ✦", Style::default().fg(theme.accent)),
         ]))
         .alignment(Alignment::Center),
         rows[2],
@@ -264,16 +263,16 @@ fn home(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
 
     let border_color = if app.motion {
         let pulse = (app.started.elapsed().as_secs_f32() * 2.2).sin() * 0.5 + 0.5;
-        lerp_color((187, 154, 247), (255, 137, 180), pulse)
+        lerp_color(theme.primary, theme.accent, pulse)
     } else {
-        ROSE
+        theme.accent
     };
     let border = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(border_color))
-        .title(Span::styled(" Search Anime ", Style::default().fg(LAVENDER).add_modifier(Modifier::BOLD)))
-        .style(Style::default().bg(BG));
+        .title(Span::styled(" Search Anime ", Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)))
+        .style(Style::default().bg(theme.bg));
     let inner = border.inner(search_cols[0]);
     frame.render_widget(Clear, search_cols[0]);
     frame.render_widget(border, search_cols[0]);
@@ -294,13 +293,13 @@ fn home(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let visible = &app.query[start..];
     let line = if app.query.is_empty() {
         Line::from(vec![
-            Span::styled(prompt, Style::default().fg(ROSE).add_modifier(Modifier::BOLD)),
-            Span::styled("Type a title, then press Enter…", Style::default().fg(MUTED)),
+            Span::styled(prompt, Style::default().fg(theme.accent).add_modifier(Modifier::BOLD)),
+            Span::styled("Type a title, then press Enter…", Style::default().fg(theme.muted)),
         ])
     } else {
         Line::from(vec![
-            Span::styled(prompt, Style::default().fg(ROSE).add_modifier(Modifier::BOLD)),
-            Span::styled(visible, Style::default().fg(TEXT)),
+            Span::styled(prompt, Style::default().fg(theme.accent).add_modifier(Modifier::BOLD)),
+            Span::styled(visible, Style::default().fg(theme.text)),
         ])
     };
     frame.render_widget(Paragraph::new(line), inner);
@@ -316,15 +315,15 @@ fn home(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         let btn_border = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(if ready { ROSE } else { EDGE }))
-            .style(Style::default().bg(BG));
+            .border_style(Style::default().fg(if ready { theme.accent } else { theme.edge }))
+            .style(Style::default().bg(theme.bg));
         let btn_inner = btn_border.inner(btn_rect);
         frame.render_widget(Clear, btn_rect);
         frame.render_widget(btn_border, btn_rect);
         frame.render_widget(
             Paragraph::new("▸ Search")
                 .alignment(Alignment::Center)
-                .style(Style::default().fg(if ready { ROSE } else { MUTED }).add_modifier(Modifier::BOLD)),
+                .style(Style::default().fg(if ready { theme.accent } else { theme.muted }).add_modifier(Modifier::BOLD)),
             btn_inner,
         );
     }
@@ -332,22 +331,23 @@ fn home(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     frame.render_widget(
         Paragraph::new("Enter / click Search   ·   Ctrl-U clear   ·   Esc quit")
             .alignment(Alignment::Center)
-            .style(Style::default().fg(MUTED)),
+            .style(Style::default().fg(theme.muted)),
         rows[5],
     );
 }
 
 fn results(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
+    let theme = app.theme;
     let rows = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).split(area);
     let title = if app.searching {
         Line::from(vec![
-            Span::styled(format!("{} ", spinner_frame(app)), Style::default().fg(GOLD)),
-            Span::styled(format!("Searching Miruro for “{}”…", app.query), Style::default().fg(LAVENDER)),
+            Span::styled(format!("{} ", spinner_frame(app)), Style::default().fg(theme.warn)),
+            Span::styled(format!("Searching Miruro for “{}”…", app.query), Style::default().fg(theme.primary)),
         ])
     } else {
         Line::from(vec![
-            Span::styled(format!("{} ", app.shows.len()), Style::default().fg(ROSE).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("results for “{}”", app.query), Style::default().fg(LAVENDER)),
+            Span::styled(format!("{} ", app.shows.len()), Style::default().fg(theme.accent).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("results for “{}”", app.query), Style::default().fg(theme.primary)),
         ])
     };
     frame.render_widget(Paragraph::new(title), rows[0]);
@@ -355,8 +355,8 @@ fn results(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let panel = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(EDGE))
-        .style(Style::default().bg(BG));
+        .border_style(Style::default().fg(theme.edge))
+        .style(Style::default().bg(theme.bg));
     let inner = panel.inner(rows[1]);
     frame.render_widget(Clear, rows[1]);
     frame.render_widget(panel, rows[1]);
@@ -371,7 +371,7 @@ fn results(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             "No titles found. Press / and try another spelling."
         };
         frame.render_widget(
-            Paragraph::new(text).style(Style::default().fg(MUTED)).wrap(Wrap { trim: true }),
+            Paragraph::new(text).style(Style::default().fg(theme.muted)).wrap(Wrap { trim: true }),
             inner,
         );
     } else {
@@ -381,11 +381,11 @@ fn results(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             .enumerate()
             .map(|(idx, show)| {
                 let mut spans = vec![
-                    Span::styled(format!("{:02} ", idx + 1), Style::default().fg(MUTED)),
-                    Span::styled(show.title.as_str(), Style::default().fg(TEXT)),
+                    Span::styled(format!("{:02} ", idx + 1), Style::default().fg(theme.muted)),
+                    Span::styled(show.title.as_str(), Style::default().fg(theme.text)),
                 ];
                 if show.anilist_id.is_some() || show.mal_id.is_some() {
-                    spans.push(Span::styled("  · metadata", Style::default().fg(CYAN)));
+                    spans.push(Span::styled("  · metadata", Style::default().fg(theme.info)));
                 }
                 ListItem::new(Line::from(spans))
             })
@@ -393,7 +393,7 @@ fn results(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         frame.render_stateful_widget(
             List::new(items)
                 .highlight_symbol("▸ ")
-                .highlight_style(Style::default().bg(HIGHLIGHT).fg(ROSE).add_modifier(Modifier::BOLD)),
+                .highlight_style(Style::default().bg(theme.highlight).fg(theme.accent).add_modifier(Modifier::BOLD)),
             inner,
             &mut app.show_list,
         );
@@ -401,6 +401,7 @@ fn results(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
 }
 
 fn episodes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
+    let theme = app.theme;
     let rows = Layout::vertical([Constraint::Length(4), Constraint::Min(1)]).split(area);
     let title = app
         .selected_show
@@ -411,21 +412,24 @@ fn episodes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     app.hits.dub_pill = Rect::new(dub_x, rows[0].y, 5, 1);
     let meta_pills = build_show_pills(app);
     let mode_badge = if app.dub {
-        Span::styled(" DUB ", Style::default().bg(GOLD).fg(BG).add_modifier(Modifier::BOLD))
+        Span::styled(" DUB ", Style::default().bg(theme.warn).fg(theme.bg).add_modifier(Modifier::BOLD))
     } else {
-        Span::styled(" SUB ", Style::default().bg(CYAN).fg(BG).add_modifier(Modifier::BOLD))
+        Span::styled(" SUB ", Style::default().bg(theme.info).fg(theme.bg).add_modifier(Modifier::BOLD))
     };
 
     let mut header_lines = vec![Line::from(vec![
-        Span::styled(title, Style::default().fg(LAVENDER).add_modifier(Modifier::BOLD)),
+        Span::styled(title, Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)),
         Span::raw("  "),
         mode_badge,
-        Span::styled("  (d toggle)", Style::default().fg(MUTED)),
+        Span::styled("  (d toggle)", Style::default().fg(theme.muted)),
     ])];
     if let Some(native) = app.metadata.as_ref().and_then(|m| m.native_title.as_deref()) {
-        header_lines.push(Line::styled(native, Style::default().fg(MUTED)));
+        header_lines.push(Line::styled(native, Style::default().fg(theme.muted)));
     }
     header_lines.push(meta_pills);
+    if !app.notice.is_empty() {
+        header_lines.push(Line::styled(app.notice.as_str(), Style::default().fg(theme.warn)));
+    }
     frame.render_widget(Paragraph::new(header_lines).wrap(Wrap { trim: true }), rows[0]);
 
     let wide = area.width >= 76;
@@ -445,9 +449,9 @@ fn episodes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let ep_block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(EDGE))
-        .title(Span::styled(ep_title, Style::default().fg(LAVENDER).add_modifier(Modifier::BOLD)))
-        .style(Style::default().bg(BG));
+        .border_style(Style::default().fg(theme.edge))
+        .title(Span::styled(ep_title, Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)))
+        .style(Style::default().bg(theme.bg));
     let ep_inner = ep_block.inner(columns[0]);
     frame.render_widget(Clear, columns[0]);
     frame.render_widget(ep_block, columns[0]);
@@ -455,13 +459,13 @@ fn episodes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
 
     if app.loading_episodes {
         frame.render_widget(
-            Paragraph::new(format!("{} Loading episodes…", spinner_frame(app))).style(Style::default().fg(GOLD)),
+            Paragraph::new(format!("{} Loading episodes…", spinner_frame(app))).style(Style::default().fg(theme.warn)),
             ep_inner,
         );
     } else if app.episodes.is_empty() {
         frame.render_widget(
             Paragraph::new("No episodes available.\nPress r to retry or Esc to return.")
-                .style(Style::default().fg(MUTED)),
+                .style(Style::default().fg(theme.muted)),
             ep_inner,
         );
     } else {
@@ -477,7 +481,7 @@ fn episodes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
                 offset = s + 1 - height;
             }
         }
-        let max_title_len = ep_inner.width.saturating_sub(14) as usize;
+        let max_title_len = ep_inner.width.saturating_sub(16) as usize;
         let items: Vec<ListItem> = app.episodes[offset..(offset + height).min(len)]
             .iter()
             .map(|ep| {
@@ -485,15 +489,18 @@ fn episodes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
                 let summary = ep_num.and_then(|n| app.episode_summaries.get(&n));
                 let mut spans = vec![Span::styled(
                     format!("Ep {:>3}", ep.number),
-                    Style::default().fg(CYAN).add_modifier(Modifier::BOLD),
+                    Style::default().fg(theme.info).add_modifier(Modifier::BOLD),
                 )];
+                if ep_num.is_some_and(|n| n <= app.watched) {
+                    spans.push(Span::styled(" ✓", Style::default().fg(theme.success)));
+                }
                 if let Some(s) = summary {
                     let t = truncate(&s.title, max_title_len.max(10));
-                    spans.push(Span::styled(format!(" · {t}"), Style::default().fg(TEXT)));
+                    spans.push(Span::styled(format!(" · {t}"), Style::default().fg(theme.text)));
                     if s.filler {
-                        spans.push(Span::styled(" [Filler]", Style::default().fg(GOLD)));
+                        spans.push(Span::styled(" [Filler]", Style::default().fg(theme.warn)));
                     } else if s.recap {
-                        spans.push(Span::styled(" [Recap]", Style::default().fg(MUTED)));
+                        spans.push(Span::styled(" [Recap]", Style::default().fg(theme.muted)));
                     }
                 }
                 ListItem::new(Line::from(spans))
@@ -502,7 +509,7 @@ fn episodes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         frame.render_stateful_widget(
             List::new(items)
                 .highlight_symbol("▸ ")
-                .highlight_style(Style::default().bg(HIGHLIGHT).fg(ROSE).add_modifier(Modifier::BOLD)),
+                .highlight_style(Style::default().bg(theme.highlight).fg(theme.accent).add_modifier(Modifier::BOLD)),
             ep_inner,
             &mut ListState::default().with_selected(selected.map(|s| s - offset)),
         );
@@ -516,6 +523,7 @@ fn episodes(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
 }
 
 fn build_show_pills(app: &App) -> Line<'_> {
+    let theme = app.theme;
     let Some(meta) = &app.metadata else {
         return Line::styled(
             if app.metadata_status.is_empty() {
@@ -523,33 +531,34 @@ fn build_show_pills(app: &App) -> Line<'_> {
             } else {
                 app.metadata_status.as_str()
             },
-            Style::default().fg(MUTED),
+            Style::default().fg(theme.muted),
         );
     };
     let mut spans = Vec::new();
     if let Some(fmt) = &meta.format {
-        spans.push(Span::styled(format!(" {fmt} "), Style::default().bg(HIGHLIGHT).fg(CYAN)));
+        spans.push(Span::styled(format!(" {fmt} "), Style::default().bg(theme.highlight).fg(theme.info)));
         spans.push(Span::raw(" "));
     }
     if let Some(year) = meta.season_year {
-        spans.push(Span::styled(format!("{year}"), Style::default().fg(TEXT)));
-        spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
+        spans.push(Span::styled(format!("{year}"), Style::default().fg(theme.text)));
+        spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
     }
     if let Some(score) = meta.score {
-        spans.push(Span::styled(format!("★ {score}%"), Style::default().fg(GOLD).add_modifier(Modifier::BOLD)));
-        spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
+        spans.push(Span::styled(format!("★ {score}%"), Style::default().fg(theme.warn).add_modifier(Modifier::BOLD)));
+        spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
     }
     if let Some(studio) = &meta.studio {
-        spans.push(Span::styled(studio.as_str(), Style::default().fg(LAVENDER)));
-        spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
+        spans.push(Span::styled(studio.as_str(), Style::default().fg(theme.primary)));
+        spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
     }
     if !meta.genres.is_empty() {
-        spans.push(Span::styled(meta.genres.join(", "), Style::default().fg(MUTED)));
+        spans.push(Span::styled(meta.genres.join(", "), Style::default().fg(theme.muted)));
     }
     Line::from(spans)
 }
 
 fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
+    let theme = app.theme;
     let rows = Layout::vertical([Constraint::Percentage(52), Constraint::Length(1), Constraint::Percentage(47)])
         .split(area);
 
@@ -557,9 +566,9 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let show_block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(EDGE))
-        .title(Span::styled(" Show Preview ", Style::default().fg(LAVENDER).add_modifier(Modifier::BOLD)))
-        .style(Style::default().bg(BG));
+        .border_style(Style::default().fg(theme.edge))
+        .title(Span::styled(" Show Preview ", Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)))
+        .style(Style::default().bg(theme.bg));
     let show_inner = show_block.inner(rows[0]);
     frame.render_widget(Clear, rows[0]);
     frame.render_widget(show_block, rows[0]);
@@ -580,7 +589,7 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         } else {
             frame.render_widget(
                 Paragraph::new(app.artwork_status.as_str())
-                    .style(Style::default().fg(MUTED))
+                    .style(Style::default().fg(theme.muted))
                     .wrap(Wrap { trim: true }),
                 show_cols[0],
             );
@@ -600,7 +609,7 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     };
     frame.render_widget(
         Paragraph::new(show_text)
-            .style(Style::default().fg(if app.synopsis { TEXT } else { MUTED }))
+            .style(Style::default().fg(if app.synopsis { theme.text } else { theme.muted }))
             .wrap(Wrap { trim: true }),
         syn_area,
     );
@@ -609,16 +618,16 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let ep_block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(ROSE))
-        .title(Span::styled(" Episode Preview ", Style::default().fg(ROSE).add_modifier(Modifier::BOLD)))
-        .style(Style::default().bg(BG));
+        .border_style(Style::default().fg(theme.accent))
+        .title(Span::styled(" Episode Preview ", Style::default().fg(theme.accent).add_modifier(Modifier::BOLD)))
+        .style(Style::default().bg(theme.bg));
     let ep_inner = ep_block.inner(rows[2]);
     frame.render_widget(Clear, rows[2]);
     frame.render_widget(ep_block, rows[2]);
 
     let Some(ep) = app.episode_list.selected().and_then(|i| app.episodes.get(i)) else {
         frame.render_widget(
-            Paragraph::new("Select an episode to preview.").style(Style::default().fg(MUTED)),
+            Paragraph::new("Select an episode to preview.").style(Style::default().fg(theme.muted)),
             ep_inner,
         );
         return;
@@ -648,7 +657,7 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         } else {
             frame.render_widget(
                 Paragraph::new(format!("{} Loading thumbnail…", spinner_frame(app)))
-                    .style(Style::default().fg(MUTED)),
+                    .style(Style::default().fg(theme.muted)),
                 ep_cols[0],
             );
         }
@@ -659,31 +668,31 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         .map(|s| s.title.as_str())
         .unwrap_or("Title unavailable");
     let mut lines = vec![Line::from(vec![
-        Span::styled(format!("Episode {} ", ep.number), Style::default().fg(CYAN).add_modifier(Modifier::BOLD)),
-        Span::styled("· ", Style::default().fg(MUTED)),
-        Span::styled(ep_title, Style::default().fg(TEXT).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("Episode {} ", ep.number), Style::default().fg(theme.info).add_modifier(Modifier::BOLD)),
+        Span::styled("· ", Style::default().fg(theme.muted)),
+        Span::styled(ep_title, Style::default().fg(theme.text).add_modifier(Modifier::BOLD)),
     ])];
 
     let mut meta_spans = Vec::new();
     if let Some(aired) = summary.and_then(|s| s.aired.as_deref()) {
-        meta_spans.push(Span::styled(format!("Aired {aired}"), Style::default().fg(MUTED)));
+        meta_spans.push(Span::styled(format!("Aired {aired}"), Style::default().fg(theme.muted)));
     }
     if let Some(score) = summary.and_then(|s| s.score) {
         if !meta_spans.is_empty() {
-            meta_spans.push(Span::styled("  ·  ", Style::default().fg(MUTED)));
+            meta_spans.push(Span::styled("  ·  ", Style::default().fg(theme.muted)));
         }
-        meta_spans.push(Span::styled(format!("★ {score:.2}"), Style::default().fg(GOLD)));
+        meta_spans.push(Span::styled(format!("★ {score:.2}"), Style::default().fg(theme.warn)));
     }
     if let Some(runtime) = summary.and_then(|s| s.runtime) {
         if !meta_spans.is_empty() {
-            meta_spans.push(Span::styled("  ·  ", Style::default().fg(MUTED)));
+            meta_spans.push(Span::styled("  ·  ", Style::default().fg(theme.muted)));
         }
-        meta_spans.push(Span::styled(format!("{runtime} min"), Style::default().fg(MUTED)));
+        meta_spans.push(Span::styled(format!("{runtime} min"), Style::default().fg(theme.muted)));
     }
     if summary.is_some_and(|s| s.filler) {
-        meta_spans.push(Span::styled("  [Filler]", Style::default().fg(GOLD)));
+        meta_spans.push(Span::styled("  [Filler]", Style::default().fg(theme.warn)));
     } else if summary.is_some_and(|s| s.recap) {
-        meta_spans.push(Span::styled("  [Recap]", Style::default().fg(MUTED)));
+        meta_spans.push(Span::styled("  [Recap]", Style::default().fg(theme.muted)));
     }
     if !meta_spans.is_empty() {
         lines.push(Line::from(meta_spans));
@@ -700,15 +709,16 @@ fn show_and_episode_preview(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             } else {
                 "No episode synopsis available."
             });
-        lines.push(Line::styled(ep_syn, Style::default().fg(TEXT)));
+        lines.push(Line::styled(ep_syn, Style::default().fg(theme.text)));
     } else {
-        lines.push(Line::styled("Spoiler mode on · press s to reveal synopsis", Style::default().fg(MUTED)));
+        lines.push(Line::styled("Spoiler mode on · press s to reveal synopsis", Style::default().fg(theme.muted)));
     }
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), info_area);
 }
 
 fn playing(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
+    let theme = app.theme;
     let wide = area.width >= 66 && area.height >= 17;
     let columns = Layout::horizontal(if wide {
         vec![Constraint::Length(24), Constraint::Length(2), Constraint::Min(1)]
@@ -721,8 +731,8 @@ fn playing(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         let art_block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(EDGE))
-            .style(Style::default().bg(BG));
+            .border_style(Style::default().fg(theme.edge))
+            .style(Style::default().bg(theme.bg));
         let art_inner = art_block.inner(columns[0]);
         frame.render_widget(Clear, columns[0]);
         frame.render_widget(art_block, columns[0]);
@@ -734,7 +744,7 @@ fn playing(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             frame.render_widget(
                 Paragraph::new(app.artwork_status.as_str())
                     .wrap(Wrap { trim: true })
-                    .style(Style::default().fg(MUTED)),
+                    .style(Style::default().fg(theme.muted)),
                 art_inner,
             );
         }
@@ -746,8 +756,8 @@ fn playing(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let card = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(EDGE))
-        .style(Style::default().bg(BG));
+        .border_style(Style::default().fg(theme.edge))
+        .style(Style::default().bg(theme.bg));
     let card_inner = card.inner(main);
     frame.render_widget(Clear, main);
     frame.render_widget(card, main);
@@ -791,13 +801,13 @@ fn playing(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
 
     frame.render_widget(
         Paragraph::new(vec![
-            Line::styled(title, Style::default().fg(LAVENDER).add_modifier(Modifier::BOLD)),
+            Line::styled(title, Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)),
             Line::from(vec![
-                Span::styled(format!("Episode {episode}"), Style::default().fg(CYAN).add_modifier(Modifier::BOLD)),
-                Span::styled(format!("  ·  {}", if app.dub { "dub" } else { "sub" }), Style::default().fg(MUTED)),
+                Span::styled(format!("Episode {episode}"), Style::default().fg(theme.info).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("  ·  {}", if app.dub { "dub" } else { "sub" }), Style::default().fg(theme.muted)),
             ]),
-            Line::styled(ep_title, Style::default().fg(TEXT)),
-            Line::styled(format!("Air date: {aired}"), Style::default().fg(MUTED)),
+            Line::styled(ep_title, Style::default().fg(theme.text)),
+            Line::styled(format!("Air date: {aired}"), Style::default().fg(theme.muted)),
         ])
         .wrap(Wrap { trim: true }),
         rows[0],
@@ -805,31 +815,43 @@ fn playing(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
 
     let state_line = if app.launching {
         Line::from(vec![
-            Span::styled(format!("{} ", spinner_frame(app)), Style::default().fg(GOLD)),
-            Span::styled("Resolving stream and opening IINA…", Style::default().fg(GOLD)),
+            Span::styled(format!("{} ", spinner_frame(app)), Style::default().fg(theme.warn)),
+            Span::styled(format!("Resolving stream and opening {}…", app.player), Style::default().fg(theme.warn)),
         ])
     } else {
         match &app.playback {
             Some(playback) if playback.ended => {
-                Line::styled("■ Playback ended · press n for next episode", Style::default().fg(CYAN))
+                Line::styled("■ Playback ended · press n for next episode", Style::default().fg(theme.info))
             }
             Some(playback) if !playback.connected => {
-                Line::styled("◌ IINA telemetry unavailable · no estimated progress", Style::default().fg(MUTED))
+                Line::styled(
+                    format!("◌ {} telemetry unavailable · no estimated progress", app.player),
+                    Style::default().fg(theme.muted),
+                )
             }
             Some(playback) if playback.paused => {
-                Line::styled("⏸ Paused in IINA", Style::default().fg(GOLD).add_modifier(Modifier::BOLD))
+                Line::styled(
+                    format!("⏸ Paused in {}", app.player),
+                    Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
+                )
             }
             Some(_) => {
                 let eq = equalizer(app);
                 Line::from(vec![
-                    Span::styled("▶ Playing in IINA  ", Style::default().fg(MINT).add_modifier(Modifier::BOLD)),
-                    Span::styled(eq, Style::default().fg(ROSE)),
+                    Span::styled(
+                        format!("▶ Playing in {}  ", app.player),
+                        Style::default().fg(theme.success).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(eq, Style::default().fg(theme.accent)),
                 ])
             }
             None if app.error.is_some() => {
-                Line::styled("⚠ Playback unavailable · press r to retry", Style::default().fg(ROSE))
+                Line::styled("⚠ Playback unavailable · press r to retry", Style::default().fg(theme.accent))
             }
-            None => Line::styled("Waiting for actual IINA telemetry…", Style::default().fg(MUTED)),
+            None => Line::styled(
+                format!("Waiting for actual {} telemetry…", app.player),
+                Style::default().fg(theme.muted),
+            ),
         }
     };
     frame.render_widget(Paragraph::new(state_line).wrap(Wrap { trim: true }), rows[1]);
@@ -843,25 +865,34 @@ fn playing(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
                     .use_unicode(true)
                     .label(Span::styled(
                         format!(" {} / {}  ({:.0}%) ", time(playback.position), time(playback.duration), ratio * 100.0),
-                        Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+                        Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
                     ))
-                    .gauge_style(Style::default().fg(LAVENDER).bg(HIGHLIGHT)),
+                    .gauge_style(Style::default().fg(theme.primary).bg(theme.highlight)),
                 rows[2],
             );
         } else {
             frame.render_widget(
                 Paragraph::new(format!("{} / duration unavailable", time(playback.position)))
-                    .style(Style::default().fg(MUTED)),
+                    .style(Style::default().fg(theme.muted)),
                 rows[2],
             );
         }
     } else {
-        frame.render_widget(Paragraph::new("--:-- / --:--").style(Style::default().fg(MUTED)), rows[2]);
+        frame.render_widget(Paragraph::new("--:-- / --:--").style(Style::default().fg(theme.muted)), rows[2]);
     }
+
+    let notice = match app.current_skip() {
+        Some(segment) => Line::styled(
+            format!("⏭ Enter skips the {} (until {})", segment.label, time(segment.end)),
+            Style::default().fg(theme.accent).add_modifier(Modifier::BOLD),
+        ),
+        None => Line::styled(app.notice.as_str(), Style::default().fg(theme.muted)),
+    };
+    frame.render_widget(Paragraph::new(notice), rows[3]);
 
     frame.render_widget(
         Paragraph::new("Space pause   ·   ← / → seek 10s   ·   p / n episode")
-            .style(Style::default().fg(CYAN))
+            .style(Style::default().fg(theme.info))
             .wrap(Wrap { trim: true }),
         rows[4],
     );
@@ -882,6 +913,7 @@ fn equalizer(app: &App) -> String {
 }
 
 fn synopsis(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let theme = app.theme;
     let show = if !app.metadata_status.is_empty() {
         format!("{}\nPress r to retry metadata.", app.metadata_status)
     } else if app.synopsis {
@@ -918,62 +950,117 @@ fn synopsis(frame: &mut Frame<'_>, app: &App, area: Rect) {
     frame.render_widget(
         Paragraph::new(text)
             .wrap(Wrap { trim: true })
-            .style(Style::default().fg(MUTED)),
+            .style(Style::default().fg(theme.muted)),
         area,
     );
 }
 
-fn footer(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
-    let keys = match app.screen {
-        Screen::Home => "Enter search   Esc quit",
-        Screen::Results => "↑↓ / click choose   Enter episodes   / search   Esc back   q quit",
-        Screen::Episodes => "↑↓ / click choose   Enter play   d sub/dub   s spoiler   Esc back",
-        Screen::Playing => "Esc stop / back   s spoiler   / search   q quit",
-    };
+fn login(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let theme = app.theme;
+    let muted = Style::default().fg(theme.muted);
+    let mut lines = Vec::new();
+    if let Some(user) = app.anilist_user() {
+        lines.push(Line::from(vec![
+            Span::raw("Logged in as "),
+            Span::styled(user, Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)),
+        ]));
+        lines.push(Line::raw("Episodes are saved to your list once you pass 85% of them."));
+        lines.push(Line::raw(""));
+        lines.push(Line::styled("Enter log out   ·   Esc close", muted));
+    } else {
+        lines.push(Line::raw("1. Approve Nyaaminal in your browser. If it did not open, visit:"));
+        lines.push(Line::styled(crate::anilist::LOGIN_URL, Style::default().fg(theme.info)));
+        lines.push(Line::raw(""));
+        lines.push(Line::raw("2. Paste the token here and press Enter."));
+        let length = app.login.as_deref().map_or(0, str::len);
+        lines.push(Line::from(vec![
+            Span::styled(" › ", Style::default().fg(theme.accent).add_modifier(Modifier::BOLD)),
+            if length == 0 {
+                Span::styled("waiting for the token…", muted)
+            } else {
+                Span::styled(format!("{length} characters (hidden)"), Style::default().fg(theme.success))
+            },
+        ]));
+        lines.push(Line::styled(app.login_status.as_str(), Style::default().fg(theme.warn)));
+        lines.push(Line::raw(""));
+        lines.push(Line::styled("Enter log in   ·   Ctrl-U clear   ·   Esc cancel", muted));
+    }
+    let panel = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.accent))
+        .title(Span::styled(" AniList ", Style::default().fg(theme.primary).add_modifier(Modifier::BOLD)))
+        .style(Style::default().bg(theme.bg).fg(theme.text));
+    frame.render_widget(Clear, area);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(panel), area);
+}
+
+/// A clickable footer item; clicking it presses `key`.
+struct Pill {
+    label: String,
+    color: Color,
+    key: KeyCode,
+    x: u16,
+    row: u16,
+}
+
+/// The footer items, flowed over as many rows as `width` needs.
+fn pills(app: &App, width: u16) -> Vec<Pill> {
+    let theme = app.theme;
     let art_mode = match app.picker.protocol_type() {
         ratatui_image::picker::ProtocolType::Kitty => "kitty",
         ratatui_image::picker::ProtocolType::Iterm2 => "iterm2",
         ratatui_image::picker::ProtocolType::Sixel => "sixel",
         ratatui_image::picker::ProtocolType::Halfblocks => "halfblocks",
     };
-    let motion_label = format!("F2 motion {}", if app.motion { "on" } else { "off" });
-    let art_label = format!("F3 art: {art_mode}");
-    let retry_label = "r retry";
-
-    if area.height >= 2 {
-        let y = area.y + 1;
-        let mut x = area.x;
-        let mw = (motion_label.width() as u16).min(area.right().saturating_sub(x));
-        app.hits.motion_pill = Rect::new(x, y, mw, 1);
-        x += mw + 3;
-        let aw = (art_label.width() as u16).min(area.right().saturating_sub(x));
-        app.hits.art_pill = Rect::new(x, y, aw, 1);
-        x += aw + 3;
-        if app.retry.is_some() {
-            let rw = (retry_label.width() as u16).min(area.right().saturating_sub(x));
-            app.hits.retry_pill = Rect::new(x, y, rw, 1);
-        }
-    }
-
-    let mut status_spans = vec![
-        Span::styled(
-            motion_label,
-            Style::default().fg(if app.motion { CYAN } else { MUTED }),
-        ),
-        Span::styled("   ", Style::default().fg(MUTED)),
-        Span::styled(art_label, Style::default().fg(LAVENDER)),
+    let switch = |on: bool| if on { ("on", theme.info) } else { ("off", theme.muted) };
+    let (motion, motion_color) = switch(app.motion);
+    let (discord, discord_color) = switch(app.discord.is_some());
+    let (skip, skip_color) = switch(app.auto_skip);
+    let user = app.anilist_user();
+    let mut items = vec![
+        (format!("F2 motion {motion}"), motion_color, KeyCode::F(2)),
+        (format!("F3 art: {art_mode}"), theme.primary, KeyCode::F(3)),
+        (format!("F4 theme: {}", theme.name), theme.primary, KeyCode::F(4)),
+        (format!("F5 discord {discord}"), discord_color, KeyCode::F(5)),
+        (format!("F6 auto-skip {skip}"), skip_color, KeyCode::F(6)),
+        (format!("F7 anilist: {}", user.unwrap_or("log in")), switch(user.is_some()).1, KeyCode::F(7)),
     ];
     if app.retry.is_some() {
-        status_spans.push(Span::styled("   ", Style::default().fg(MUTED)));
-        status_spans.push(Span::styled(retry_label, Style::default().fg(ROSE)));
+        items.push(("r retry".into(), theme.accent, KeyCode::Char('r')));
     }
-    frame.render_widget(
-        Paragraph::new(vec![
-            Line::styled(keys, Style::default().fg(MUTED)),
-            Line::from(status_spans),
-        ]),
-        area,
-    );
+    let (mut x, mut row) = (0, 0);
+    items
+        .into_iter()
+        .map(|(label, color, key)| {
+            let label_width = label.width() as u16;
+            if x > 0 && x + label_width > width {
+                (x, row) = (0, row + 1);
+            }
+            let pill = Pill { label, color, key, x, row };
+            x += label_width + 3;
+            pill
+        })
+        .collect()
+}
+
+fn footer(frame: &mut Frame<'_>, app: &mut App, pills: Vec<Pill>, area: Rect) {
+    let theme = app.theme;
+    let keys = match app.screen {
+        _ if app.login.is_some() => "",
+        Screen::Home => "Enter search   Esc quit",
+        Screen::Results => "↑↓ / click choose   Enter episodes   / search   Esc back   q quit",
+        Screen::Episodes => "↑↓ / click choose   Enter play   d sub/dub   s spoiler   Esc back",
+        Screen::Playing => "Esc stop / back   s spoiler   / search   q quit",
+    };
+    frame.render_widget(Paragraph::new(keys).style(Style::default().fg(theme.muted)), area);
+    for pill in pills {
+        let hit = Rect::new(area.x + pill.x, area.y + 1 + pill.row, pill.label.width() as u16, 1).intersection(area);
+        if !hit.is_empty() {
+            frame.render_widget(Paragraph::new(pill.label).style(Style::default().fg(pill.color)), hit);
+            app.hits.pills.push((hit, pill.key));
+        }
+    }
 }
 
 fn truncate(s: &str, max_chars: usize) -> String {
@@ -1135,8 +1222,10 @@ mod tests {
         app.query = "frieren".into();
         terminal.draw(|frame| draw(frame, &mut app, Duration::ZERO)).unwrap();
 
-        let m = app.hits.motion_pill;
-        let a = app.hits.art_pill;
+        let pill = |app: &App, key| app.hits.pills.iter().find(|(_, k)| *k == key).expect("pill on screen").0;
+        let m = pill(&app, KeyCode::F(2));
+        let a = pill(&app, KeyCode::F(3));
+        let skip = pill(&app, KeyCode::F(6));
         let s = app.hits.search_button;
         assert!(m.width > 0 && a.width > 0 && s.width > 0);
 
@@ -1158,6 +1247,15 @@ mod tests {
         assert_ne!(app.picker.protocol_type(), before_art);
         assert_eq!(app.picker.protocol_type(), ProtocolType::Kitty);
 
+        assert!(!app.auto_skip, "auto-skip is opt-in");
+        app.mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: skip.x,
+            row: skip.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(app.auto_skip);
+
         app.mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: s.x + 1,
@@ -1166,6 +1264,16 @@ mod tests {
         });
         assert!(app.screen == Screen::Results);
         assert!(app.searching);
+    }
+
+    #[test]
+    fn footer_pills_wrap_on_narrow_terminals() {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut app = App::new(false, Picker::halfblocks());
+        terminal.draw(|frame| draw(frame, &mut app, Duration::ZERO)).unwrap();
+        assert_eq!(app.hits.pills.len(), 6, "every pill stays reachable");
+        let text: String = terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("F2 motion off") && text.contains("F7 anilist: log in"));
     }
 
     #[test]

@@ -3,7 +3,7 @@ name = "nyaaminal"
 version = "0.3.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "An animated anime terminal companion for IINA"
+description = "An animated anime terminal companion for IINA and mpv"
 repository = "https://github.com/lucentxo/Nyaaminal"
 
 [dependencies]
